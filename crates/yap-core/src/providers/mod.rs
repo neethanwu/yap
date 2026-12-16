@@ -1,0 +1,299 @@
+//! The three speech services. Each turns text into a stream of audio bytes, lists voices,
+//! and checks a key.
+
+mod elevenlabs;
+mod fish;
+mod openrouter;
+
+use std::pin::Pin;
+
+use bytes::Bytes;
+use futures_util::Stream;
+use serde::Serialize;
+
+use crate::audio::AudioFormat;
+use crate::error::{Error, Result};
+use crate::settings::{ProviderId, VoiceChoice};
+
+pub use openrouter::OpenRouterModel;
+
+/// Base URLs, overridable so tests can point at a mock server.
+#[derive(Debug, Clone)]
+pub struct Endpoints {
+    pub elevenlabs: String,
+    pub fish: String,
+    pub openrouter: String,
+}
+
+impl Default for Endpoints {
+    fn default() -> Self {
+        Self {
+            elevenlabs: "https://api.elevenlabs.io".into(),
+            fish: "https://api.fish.audio".into(),
+            openrouter: "https://openrouter.ai/api/v1".into(),
+        }
+    }
+}
+
+/// One HTTP client for every service, plus the OpenRouter catalog cache.
+pub struct Services {
+    client: reqwest::Client,
+    endpoints: Endpoints,
+    openrouter_catalog: openrouter::CatalogCache,
+}
+
+impl Default for Services {
+    fn default() -> Self {
+        Self::new(Endpoints::default())
+    }
+}
+
+pub struct SpeechRequest<'a> {
+    pub text: &'a str,
+    /// Tone for the whole line. Each service uses it only if it can.
+    pub style: Option<&'a str>,
+    pub speed: f32,
+    pub choice: &'a VoiceChoice,
+    pub key: &'a str,
+}
+
+pub type ByteStream = Pin<Box<dyn Stream<Item = std::result::Result<Bytes, String>> + Send>>;
+
+pub struct AudioResponse {
+    pub format: AudioFormat,
+    pub body: ByteStream,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Voice {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// A sample the service hosts, so previews don't spend the user's credits.
+    pub preview: Option<String>,
+}
+
+impl Services {
+    pub fn new(endpoints: Endpoints) -> Self {
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("yap/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            // Keep a warmed-up connection around between lines.
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .tcp_keepalive(std::time::Duration::from_secs(30))
+            .build()
+            .expect("the HTTP client always builds with these options");
+        Self {
+            client,
+            endpoints,
+            openrouter_catalog: Default::default(),
+        }
+    }
+
+    /// Whether the service streams audio back as it's made. Text for services that don't
+    /// is split into sentences first (see [`crate::chunk`]).
+    pub fn streams(p: ProviderId) -> bool {
+        p == ProviderId::Elevenlabs
+    }
+
+    /// Open (or refresh) a connection to a service so the next request skips the
+    /// TCP and TLS handshakes. Sends no key and no text; the answer is ignored.
+    pub async fn warm(&self, p: ProviderId) {
+        let base = match p {
+            ProviderId::Elevenlabs => &self.endpoints.elevenlabs,
+            ProviderId::Fish => &self.endpoints.fish,
+            ProviderId::Openrouter => &self.endpoints.openrouter,
+        };
+        let started = std::time::Instant::now();
+        let r = self
+            .client
+            .head(base)
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await;
+        tracing::debug!(
+            service = p.name(),
+            ok = r.is_ok(),
+            ms = started.elapsed().as_millis() as u64,
+            "warmed"
+        );
+    }
+
+    pub async fn synthesize(
+        &self,
+        p: ProviderId,
+        req: &SpeechRequest<'_>,
+    ) -> Result<AudioResponse> {
+        match p {
+            ProviderId::Elevenlabs => elevenlabs::synthesize(self, req).await,
+            ProviderId::Fish => fish::synthesize(self, req).await,
+            ProviderId::Openrouter => openrouter::synthesize(self, req).await,
+        }
+    }
+
+    pub async fn voices(
+        &self,
+        p: ProviderId,
+        key: Option<&str>,
+        choice: &VoiceChoice,
+    ) -> Result<Vec<Voice>> {
+        match p {
+            ProviderId::Elevenlabs => {
+                elevenlabs::voices(self, key.ok_or(Error::MissingKey(p))?).await
+            }
+            ProviderId::Fish => fish::voices(self, key.ok_or(Error::MissingKey(p))?).await,
+            ProviderId::Openrouter => openrouter::voices(self, &choice.model).await,
+        }
+    }
+
+    /// Ok if the service accepts the key.
+    pub async fn check_key(&self, p: ProviderId, key: &str) -> Result<()> {
+        match p {
+            ProviderId::Elevenlabs => elevenlabs::check_key(self, key).await,
+            ProviderId::Fish => fish::check_key(self, key).await,
+            ProviderId::Openrouter => openrouter::check_key(self, key).await,
+        }
+    }
+
+    pub async fn openrouter_models(&self) -> Result<Vec<OpenRouterModel>> {
+        openrouter::catalog(self).await
+    }
+}
+
+/// How long to wait for a service to start answering before trying a new connection.
+#[cfg(not(test))]
+const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_secs(8);
+#[cfg(test)]
+const ANSWER_WITHIN: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Send a request, turning failures into errors a person can act on.
+///
+/// A connection kept from earlier can die silently (a sleeping Mac, a router that
+/// forgot it). A request sent into one hangs until TCP gives up, over a minute. So if
+/// no answer starts within `ANSWER_WITHIN`, the request is sent again once on a new
+/// connection.
+async fn send(service: &'static str, req: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    let retry = req.try_clone();
+    let res = match tokio::time::timeout(ANSWER_WITHIN, req.send()).await {
+        Ok(r) => r,
+        Err(_) => {
+            let Some(retry) = retry else {
+                return Err(Error::network(service, "no answer in time"));
+            };
+            tracing::warn!(service, "no answer in time, sending again");
+            match tokio::time::timeout(ANSWER_WITHIN, retry.send()).await {
+                Ok(r) => r,
+                Err(_) => return Err(Error::network(service, "no answer in time")),
+            }
+        }
+    }
+    .map_err(|e| Error::network(service, without_url(e)))?;
+    let status = res.status();
+    if status.is_success() {
+        return Ok(res);
+    }
+    let body = res.text().await.unwrap_or_default();
+    let mut message = service_message(&body).unwrap_or(body);
+    message.truncate(300);
+    let hint = match status.as_u16() {
+        401 | 403 => " (check the key)",
+        402 => " (out of credits)",
+        429 => " (too many requests; try again shortly)",
+        _ => "",
+    };
+    Err(Error::Service {
+        service,
+        status: status.as_u16(),
+        message: format!("{}{hint}", message.trim()),
+    })
+}
+
+/// The human part of a JSON error body, whatever shape the service uses.
+fn service_message(body: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let pick = |v: &serde_json::Value| v.as_str().map(str::to_string);
+    pick(&v["error"]["message"])
+        .or_else(|| pick(&v["detail"]["message"]))
+        .or_else(|| pick(&v["message"]))
+        .or_else(|| pick(&v["detail"]))
+        .or_else(|| pick(&v["error"]))
+}
+
+/// reqwest errors include the URL, which can carry a voice id; keep messages short.
+fn without_url(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    if e.is_timeout() {
+        "timed out".into()
+    } else if e.is_connect() {
+        "no connection".into()
+    } else {
+        e.to_string()
+    }
+}
+
+fn byte_stream(res: reqwest::Response) -> ByteStream {
+    use futures_util::StreamExt;
+    Box::pin(res.bytes_stream().map(|r| r.map_err(without_url)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_request_that_gets_no_answer_is_sent_again() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        // The first try hangs, as on a dead connection; the second answers.
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(5)))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; 480]))
+            .mount(&server)
+            .await;
+        let services = Services::new(Endpoints {
+            elevenlabs: server.uri(),
+            ..Endpoints::default()
+        });
+        let choice = VoiceChoice {
+            model: "m".into(),
+            voice: "v".into(),
+        };
+        let req = SpeechRequest {
+            text: "hi",
+            style: None,
+            speed: 1.0,
+            choice: &choice,
+            key: "k",
+        };
+        let started = std::time::Instant::now();
+        services
+            .synthesize(ProviderId::Elevenlabs, &req)
+            .await
+            .unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn service_messages_are_found_in_any_shape() {
+        assert_eq!(
+            service_message(r#"{"error":{"message":"bad key"}}"#).as_deref(),
+            Some("bad key")
+        );
+        assert_eq!(
+            service_message(r#"{"detail":{"status":"x","message":"quota"}}"#).as_deref(),
+            Some("quota")
+        );
+        assert_eq!(
+            service_message(r#"{"detail":"nope"}"#).as_deref(),
+            Some("nope")
+        );
+        assert_eq!(service_message("<html>"), None);
+    }
+}

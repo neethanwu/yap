@@ -1,0 +1,22 @@
+name: ci
+on:
+  # Run by hand: Actions > ci > Run workflow, or `gh workflow run ci`.
+  workflow_dispatch:
+
+jobs:
+  rust:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      # rustup reads rust-toolchain.toml: the pinned version, rustfmt, clippy and both macOS targets.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: YAP_SIGN=0 scripts/build-universal.sh
+      - run: test "$(target/universal/yap version)" = "$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "yap") | .version')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yap-macos-universal
+          path: target/universal/yap

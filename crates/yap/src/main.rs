@@ -1,0 +1,435 @@
+//! The one yap binary. What it does depends on how it was started: the menu bar app,
+//! the MCP server an agent launches, or a command typed in a terminal.
+
+mod daemon;
+
+/// `println!` without the panic when stdout is closed early (`yap voices | head`).
+macro_rules! out {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($t)*);
+    }};
+}
+
+use std::io::{IsTerminal, Read};
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use serde_json::json;
+use yap_core::VERSION;
+use yap_core::keys;
+use yap_core::paths::Paths;
+use yap_core::providers::Services;
+use yap_core::settings::{ProviderId, Settings};
+
+use daemon::{CliResult, Client};
+
+#[derive(Parser)]
+#[command(
+    name = "yap",
+    version,
+    about = "Give your AI agents a voice.",
+    disable_version_flag = true
+)]
+struct Cli {
+    /// Print the version.
+    #[arg(short = 'V', long = "version")]
+    version: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Open settings (the default).
+    Open,
+    /// Connect yap to the agents on this Mac, then open settings.
+    Setup,
+    /// Say something out loud. Reads stdin when no text is given.
+    Say {
+        /// What to say.
+        text: Vec<String>,
+        /// Tone for the whole line, like "calm". Used when the voice supports it.
+        #[arg(long)]
+        style: Option<String>,
+        /// Return as soon as the line is queued instead of when it has been said.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Stop talking and clear the queue.
+    Stop,
+    /// Show sound, voice, keys and whether yap is running.
+    Status,
+    /// Save or remove a speech service key (kept in the keychain).
+    Key {
+        #[command(subcommand)]
+        action: KeyAction,
+    },
+    /// List the voices you can use with a service.
+    Voices {
+        /// elevenlabs, fish or openrouter. Defaults to the one in use.
+        provider: Option<String>,
+    },
+    /// Switch speech service, model or voice.
+    Use {
+        /// elevenlabs, fish or openrouter.
+        provider: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        voice: Option<String>,
+    },
+    /// Run the MCP server. Agents start this for you.
+    Mcp,
+    /// Print the skill agents receive.
+    Skill,
+    /// Print the version.
+    Version,
+    /// Run the yap server in the foreground.
+    #[command(hide = true)]
+    Serve,
+}
+
+#[derive(Subcommand)]
+enum KeyAction {
+    /// Check a key with the service and save it. Reads the key from a prompt or stdin.
+    Set { provider: String },
+    /// Remove a saved key.
+    Remove { provider: String },
+}
+
+impl Command {
+    /// For commands later milestones build.
+    fn milestone(&self) -> Option<&'static str> {
+        match self {
+            Command::Mcp | Command::Skill | Command::Setup => Some("M2"),
+            Command::Open => Some("M3"),
+            _ => None,
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let command = cli.command.unwrap_or(Command::Open);
+    if cli.version || matches!(command, Command::Version) {
+        out!("{VERSION}");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(m) = command.milestone() {
+        eprintln!("yap: this command isn't built yet in the Rust version (planned for {m}).");
+        return ExitCode::from(2);
+    }
+    init_logging(matches!(command, Command::Serve));
+    let runtime = tokio::runtime::Runtime::new().expect("a Tokio runtime");
+    match runtime.block_on(run(command, Paths::from_env())) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("yap: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn init_logging(serving: bool) {
+    use tracing_subscriber::EnvFilter;
+    let default = if serving { "info" } else { "warn" };
+    let filter = EnvFilter::try_from_env("YAP_LOG").unwrap_or_else(|_| EnvFilter::new(default));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_target(false)
+        .init();
+}
+
+async fn run(command: Command, paths: Paths) -> CliResult {
+    match command {
+        Command::Serve => daemon::serve(&paths).await,
+        Command::Say {
+            text,
+            style,
+            no_wait,
+        } => say(&paths, text, style, !no_wait).await,
+        Command::Stop => {
+            let client = Client::new(&paths);
+            if client.health().await.is_some() {
+                client.post("/api/stop", &json!({})).await?;
+            }
+            Ok(())
+        }
+        Command::Status => status(&paths).await,
+        Command::Key { action } => key(&paths, action).await,
+        Command::Voices { provider } => voices(&paths, provider).await,
+        Command::Use {
+            provider,
+            model,
+            voice,
+        } => {
+            use_voice(&paths, &provider, model, voice)?;
+            let client = Client::new(&paths);
+            if client.health().await.is_some() {
+                let _ = client.post("/api/warm", &json!({})).await;
+            }
+            Ok(())
+        }
+        Command::Open | Command::Setup | Command::Mcp | Command::Skill | Command::Version => {
+            unreachable!("handled in main")
+        }
+    }
+}
+
+fn provider_arg(s: &str) -> CliResult<ProviderId> {
+    ProviderId::parse(s)
+        .ok_or_else(|| format!("unknown service {s:?}; use elevenlabs, fish or openrouter"))
+}
+
+fn load_settings(paths: &Paths) -> CliResult<Settings> {
+    Settings::load(&paths.settings()).map_err(|e| e.to_string())
+}
+
+async fn say(paths: &Paths, words: Vec<String>, style: Option<String>, wait: bool) -> CliResult {
+    let mut text = words.join(" ");
+    if text.trim().is_empty() && !std::io::stdin().is_terminal() {
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|e| e.to_string())?;
+    }
+    if text.trim().is_empty() {
+        return Err("nothing to say. Usage: yap say \"text\"".into());
+    }
+    let client = Client::new(paths);
+    client.ensure(paths).await?;
+    let r = client
+        .post(
+            "/api/say",
+            &json!({ "text": text, "style": style, "agent": "Terminal", "wait": wait }),
+        )
+        .await?;
+    match r["status"].as_str() {
+        Some("sound_off") => Err("sound is off in yap, so nothing was said".into()),
+        Some("queued") => {
+            let ahead = r["ahead"].as_u64().unwrap_or(0);
+            if ahead > 0 {
+                out!("Queued behind {ahead}.");
+            }
+            Ok(())
+        }
+        Some("finished") => {
+            let f = &r["finished"];
+            match f["outcome"]["kind"].as_str() {
+                Some("done") => {
+                    if let Some(ms) = f["first_sound_ms"].as_u64() {
+                        out!("First sound after {ms} ms.");
+                    }
+                    Ok(())
+                }
+                Some("stopped") => {
+                    out!("Stopped.");
+                    Ok(())
+                }
+                _ => Err(f["outcome"]["message"]
+                    .as_str()
+                    .unwrap_or("something went wrong")
+                    .to_string()),
+            }
+        }
+        _ => Err(format!("unexpected answer from yap: {r}")),
+    }
+}
+
+async fn status(paths: &Paths) -> CliResult {
+    let settings = load_settings(paths)?;
+    let store = keys::open(paths);
+    let p = settings.provider;
+    let choice = settings.choice(p);
+    out!("Sound    {}", if settings.sound { "on" } else { "off" });
+    out!(
+        "Voice    {} · {} · {}",
+        p.name(),
+        if choice.model.is_empty() {
+            "default model"
+        } else {
+            &choice.model
+        },
+        if choice.voice.is_empty() {
+            "no voice chosen"
+        } else {
+            &choice.voice
+        },
+    );
+    let keys: Vec<String> = ProviderId::ALL
+        .iter()
+        .map(|&q| {
+            let state = match store.has(q) {
+                Ok(true) => "saved",
+                Ok(false) => "none",
+                Err(_) => "unreadable",
+            };
+            format!("{} {state}", q.name())
+        })
+        .collect();
+    out!("Keys     {}", keys.join(" · "));
+    let client = Client::new(paths);
+    match client.health().await {
+        None => out!("yap      not running (starts when something speaks)"),
+        Some(h) => {
+            let state = client.get("/api/state").await.unwrap_or_default();
+            let doing = match state["speaking"].as_str() {
+                Some(agent) => {
+                    let waiting = state["waiting"].as_u64().unwrap_or(0);
+                    if waiting > 0 {
+                        format!("{agent} is speaking · {waiting} waiting")
+                    } else {
+                        format!("{agent} is speaking")
+                    }
+                }
+                None => "idle".into(),
+            };
+            out!("yap      {} (pid {}) · {doing}", h.version, h.pid);
+        }
+    }
+    Ok(())
+}
+
+async fn key(paths: &Paths, action: KeyAction) -> CliResult {
+    let store = keys::open(paths);
+    match action {
+        KeyAction::Remove { provider } => {
+            let p = provider_arg(&provider)?;
+            store.remove(p).map_err(|e| e.to_string())?;
+            keys_changed(paths).await;
+            out!("Removed the {} key.", p.name());
+            Ok(())
+        }
+        KeyAction::Set { provider } => {
+            let p = provider_arg(&provider)?;
+            let key = if std::io::stdin().is_terminal() {
+                rpassword::prompt_password(format!("Paste your {} key: ", p.name()))
+                    .map_err(|e| e.to_string())?
+            } else {
+                let mut s = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut s)
+                    .map_err(|e| e.to_string())?;
+                s
+            };
+            let key = key.trim();
+            if key.is_empty() {
+                return Err("no key given".into());
+            }
+            Services::default()
+                .check_key(p, key)
+                .await
+                .map_err(|e| format!("{e}. The key wasn't saved."))?;
+            store.set(p, key).map_err(|e| e.to_string())?;
+            keys_changed(paths).await;
+            out!("{} accepted the key. Saved.", p.name());
+            Ok(())
+        }
+    }
+}
+
+/// Tell a running yap to read the keys again.
+async fn keys_changed(paths: &Paths) {
+    let client = Client::new(paths);
+    if client.health().await.is_some() {
+        let _ = client.post("/api/keys-changed", &json!({})).await;
+    }
+}
+
+async fn voices(paths: &Paths, provider: Option<String>) -> CliResult {
+    let settings = load_settings(paths)?;
+    let p = match provider {
+        Some(s) => provider_arg(&s)?,
+        None => settings.provider,
+    };
+    let key = keys::open(paths).get(p).map_err(|e| e.to_string())?;
+    let choice = settings.choice(p);
+    let list = Services::default()
+        .voices(p, key.as_deref(), choice)
+        .await
+        .map_err(|e| e.to_string())?;
+    if list.is_empty() {
+        out!("{} has no voices to list for this model.", p.name());
+    }
+    for v in list {
+        let mark = if v.id == choice.voice { "*" } else { " " };
+        out!("{mark} {:<24}  {:<22}  {}", v.id, v.name, v.description);
+    }
+    Ok(())
+}
+
+fn use_voice(
+    paths: &Paths,
+    provider: &str,
+    model: Option<String>,
+    voice: Option<String>,
+) -> CliResult {
+    let p = provider_arg(provider)?;
+    let mut settings = load_settings(paths)?;
+    settings.provider = p;
+    let choice = settings.choice_mut(p);
+    if let Some(m) = model {
+        choice.model = m;
+    }
+    if let Some(v) = voice {
+        choice.voice = v;
+    }
+    let summary = format!("{} · {} · {}", p.name(), choice.model, choice.voice);
+    settings
+        .save(&paths.settings())
+        .map_err(|e| e.to_string())?;
+    out!("Now using {summary}.");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn no_arguments_means_open() {
+        let cli = Cli::try_parse_from(["yap"]).unwrap();
+        assert!(cli.command.is_none());
+    }
+
+    #[test]
+    fn say_takes_words_and_a_style() {
+        let cli = Cli::try_parse_from(["yap", "say", "tests", "pass", "--style", "calm"]).unwrap();
+        match cli.command {
+            Some(Command::Say {
+                text,
+                style,
+                no_wait,
+            }) => {
+                assert_eq!(text, ["tests", "pass"]);
+                assert_eq!(style.as_deref(), Some("calm"));
+                assert!(!no_wait);
+            }
+            _ => panic!("expected say"),
+        }
+    }
+
+    #[test]
+    fn use_changes_service_model_and_voice() {
+        let dir = std::env::temp_dir().join(format!("yap-test-{}", std::process::id()));
+        let paths = Paths::resolve(
+            |k| (k == "YAP_HOME").then(|| dir.display().to_string()),
+            None,
+        );
+        use_voice(&paths, "fish", Some("s3-pro".into()), Some("abc".into())).unwrap();
+        let s = Settings::load(&paths.settings()).unwrap();
+        assert_eq!(s.provider, ProviderId::Fish);
+        assert_eq!(s.fish.voice, "abc");
+        assert!(use_voice(&paths, "openai", None, None).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

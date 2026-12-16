@@ -1,0 +1,15 @@
+//! The parts of yap that don't depend on a platform or a UI.
+
+pub mod audio;
+pub mod chunk;
+pub mod error;
+pub mod keys;
+pub mod paths;
+pub mod providers;
+pub mod settings;
+pub mod speaker;
+
+pub use error::{Error, Result};
+
+/// yap's version, shared by every crate in the workspace.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

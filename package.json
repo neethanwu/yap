@@ -1,0 +1,26 @@
+{
+  "name": "yap",
+  "version": "0.1.0",
+  "description": "Give any AI agent a voice. Speech as a tool the agent reasons with, not a text-to-speech pipe.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "bin": { "yap": "src/cli.ts" },
+  "scripts": {
+    "dev": "bun run src/cli.ts serve",
+    "build": "bun build src/cli.ts --compile --minify --outfile dist/yap",
+    "build:all": "bun run scripts/build-all.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "marked": "^18.4.1",
+    "zod": "^4.6.7"
+  }
+}

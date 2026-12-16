@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>yap · stage</title>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&family=Geist+Mono&family=Instrument+Serif&display=swap" rel="stylesheet" />
+<style>
+  :root { --ink: #0e0e0e; --muted: #5c5c5c; --line: #e6e6e3; --fill: #f4f4f2; --hl: #ffef3d;
+    --sans: Geist, ui-sans-serif, system-ui, -apple-system, "PingFang SC", sans-serif; --serif: "Instrument Serif", "Songti SC", Georgia, serif; --mono: "Geist Mono", ui-monospace, Menlo, monospace; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #fff; color: var(--ink); font: 18px/30px var(--sans); -webkit-font-smoothing: antialiased; }
+  .bar { position: sticky; top: 0; background: rgba(255,255,255,.92); backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: space-between; padding: 20px 48px; border-bottom: 1px solid var(--line); z-index: 2; }
+  .bar .l { display: flex; align-items: baseline; gap: 14px; min-width: 0; }
+  .logo { font-weight: 800; font-size: 20px; letter-spacing: -0.04em; text-decoration: none; color: inherit; }
+  .path { font: 13px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta { font-size: 13px; color: var(--muted); flex-shrink: 0; }
+  main { max-width: 720px; margin: 0 auto; padding: 64px 24px 200px; color: #2a2a2a; }
+  main h1 { font-size: 44px; line-height: 50px; letter-spacing: -0.03em; color: var(--ink); margin: 0 0 24px; }
+  main h2 { font-size: 26px; line-height: 32px; letter-spacing: -0.01em; color: var(--ink); margin: 44px 0 12px; }
+  main h3 { font-size: 20px; color: var(--ink); margin: 32px 0 8px; }
+  main p, main li { margin: 0 0 18px; }
+  main a { color: var(--ink); }
+  main code { font: 15px var(--mono); background: var(--fill); padding: 2px 6px; border-radius: 5px; }
+  main pre { background: var(--fill); padding: 16px 18px; border-radius: 10px; overflow: auto; line-height: 22px; }
+  main pre code { background: none; padding: 0; }
+  main table { border-collapse: collapse; width: 100%; font-size: 16px; margin: 0 0 18px; }
+  main th, main td { border-bottom: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  main blockquote { margin: 0 0 18px; padding-left: 18px; border-left: 3px solid var(--line); color: var(--muted); }
+  main img { max-width: 100%; }
+  mark.yap { background: linear-gradient(transparent 8%, var(--hl) 8%, var(--hl) 94%, transparent 94%); color: inherit; padding: 0 1px; transition: background .4s; }
+  .empty { color: var(--muted); font-family: var(--serif); font-size: 32px; line-height: 40px; padding-top: 80px; }
+  .dock { position: fixed; left: 50%; bottom: 32px; transform: translate(-50%, 20px); opacity: 0; transition: .3s; display: flex; align-items: center; gap: 18px; padding: 16px 22px 16px 18px; border-radius: 18px; background: var(--ink); color: #fff; max-width: min(820px, calc(100vw - 48px)); }
+  .dock.show { opacity: 1; transform: translate(-50%, 0); }
+  .dock .bars { display: flex; align-items: flex-end; gap: 3px; height: 20px; flex-shrink: 0; }
+  .dock .bars i { width: 3px; background: var(--hl); border-radius: 2px; height: 6px; animation: bar .9s ease-in-out infinite; }
+  .dock .bars i:nth-child(2) { animation-delay: .15s } .dock .bars i:nth-child(3) { animation-delay: .3s } .dock .bars i:nth-child(4) { animation-delay: .45s }
+  .dock.idle .bars i { animation: none; }
+  @keyframes bar { 0%,100% { height: 5px } 50% { height: 20px } }
+  .dock .t { font-family: var(--serif); font-size: 22px; line-height: 28px; }
+  .dock button { background: none; border: 0; color: #9a9a9a; font: 13px var(--sans); cursor: pointer; flex-shrink: 0; }
+</style>
+</head>
+<body>
+<div class="bar"><div class="l"><a class="logo" href="/">yap.</a><span class="path" id="path"></span></div><span class="meta" id="meta"></span></div>
+<main id="doc"><p class="empty">When your agent shows you something, it appears here.</p></main>
+<div class="dock" id="dock"><div class="bars"><i></i><i></i><i></i><i></i></div><div class="t" id="caption"></div><button id="stop">■ Stop</button></div>
+<script>
+const $ = (s) => document.querySelector(s);
+
+function highlight(root, quote) {
+  if (!quote) return;
+  const norm = (s) => s.replace(/\s+/g, " ").toLowerCase();
+  const nodes = []; let text = "";
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (w.nextNode()) { const n = w.currentNode; nodes.push({ n, start: text.length }); text += n.nodeValue; }
+  // Build a whitespace-normalized index back into the raw text.
+  let flat = "", map = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = /\s/.test(text[i]) ? " " : text[i].toLowerCase();
+    if (c === " " && flat.endsWith(" ")) continue;
+    flat += c; map.push(i);
+  }
+  // Agents often quote the Markdown source; the page shows rendered text.
+  let q = norm(quote.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>~|]/g, "")).trim(), at = flat.indexOf(q);
+  // Fall back to the longest prefix that matches (agents sometimes paraphrase the tail).
+  while (at < 0 && q.length > 12) { q = q.slice(0, Math.floor(q.length * 0.75)).trim(); at = flat.indexOf(q); }
+  if (at < 0) return;
+  const s = map[at], e = map[at + q.length - 1] + 1;
+  let first = null;
+  for (const { n, start } of nodes) {
+    const end = start + n.nodeValue.length;
+    if (end <= s || start >= e) continue;
+    const r = document.createRange();
+    r.setStart(n, Math.max(0, s - start)); r.setEnd(n, Math.min(n.nodeValue.length, e - start));
+    const m = document.createElement("mark"); m.className = "yap";
+    try { r.surroundContents(m); first ??= m; } catch {}
+  }
+  first?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+async function load(id, hl) {
+  const r = await fetch(`/api/doc?id=${encodeURIComponent(id)}`);
+  if (!r.ok) return;
+  const d = await r.json();
+  document.title = `${d.title} · yap`;
+  $("#path").textContent = d.path.replace(/^\/Users\/[^/]+/, "~");
+  $("#doc").innerHTML = d.html;
+  window.scrollTo({ top: 0 });
+  setTimeout(() => highlight($("#doc"), hl), 50);
+  $("#meta").textContent = "Shown just now";
+}
+
+let hideT;
+function caption(u, speaking) {
+  clearTimeout(hideT);
+  $("#caption").textContent = `“${u.text}”`;
+  $("#dock").classList.add("show");
+  $("#dock").classList.toggle("idle", !speaking);
+  if (!speaking) hideT = setTimeout(() => $("#dock").classList.remove("show"), 5000);
+}
+
+const p = new URLSearchParams(location.search);
+if (p.get("doc")) load(p.get("doc"), p.get("hl"));
+const es = new EventSource("/api/events?stage=1");
+es.addEventListener("show", (e) => { const d = JSON.parse(e.data); load(d.doc, d.highlight); });
+es.addEventListener("speaking", (e) => caption(JSON.parse(e.data), true));
+for (const ev of ["done", "stopped", "error"]) es.addEventListener(ev, (e) => caption(JSON.parse(e.data), false));
+$("#stop").onclick = () => fetch("/api/stop", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+</script>
+</body>
+</html>
