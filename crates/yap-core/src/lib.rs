@@ -1,5 +1,6 @@
 //! The parts of yap that don't depend on a platform or a UI.
 
+pub mod agents;
 pub mod audio;
 pub mod chunk;
 pub mod error;
@@ -7,6 +8,7 @@ pub mod keys;
 pub mod paths;
 pub mod providers;
 pub mod settings;
+pub mod skill;
 pub mod speaker;
 
 pub use error::{Error, Result};

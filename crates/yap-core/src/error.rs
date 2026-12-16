@@ -35,6 +35,10 @@ pub enum Error {
 
     #[error("Couldn't use the keychain: {0}")]
     Keys(String),
+
+    /// Connecting to or disconnecting from an agent.
+    #[error("{0}")]
+    Agent(String),
 }
 
 impl Error {

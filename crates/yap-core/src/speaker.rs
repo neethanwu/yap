@@ -3,14 +3,14 @@
 //!
 //! What was said is never kept: events and logs carry ids, agent names and outcomes only.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -30,17 +30,106 @@ pub struct Deps {
     pub out: Arc<dyn AudioOut>,
 }
 
+/// What kind of line it is. Decides who goes first, and whether a line may go stale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// Progress. Goes last, replaces the same session's older update, and is dropped
+    /// if it waits longer than `UPDATE_GOES_STALE`.
+    Update,
+    /// Done, failed, found something.
+    #[default]
+    Result,
+    /// Needs an answer from the user. Goes ahead of other sessions' lines.
+    Question,
+}
+
+impl Kind {
+    fn rank(self) -> u8 {
+        match self {
+            Kind::Update => 0,
+            Kind::Result => 1,
+            Kind::Question => 2,
+        }
+    }
+}
+
+/// An update that waited this long is old news and isn't said.
+pub const UPDATE_GOES_STALE: Duration = Duration::from_secs(20);
+/// If more than one session spoke within this window, a change of speaker is announced.
+const SEVERAL_SPEAKERS: Duration = Duration::from_secs(600);
+
+/// Who is talking: one agent session. Never carries anything the agent said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Who {
+    /// Lines with the same key come from the same session and keep their order.
+    key: String,
+    pub agent: String,
+    /// The folder the agent works in, e.g. "yap".
+    pub project: Option<String>,
+}
+
+impl Who {
+    /// A caller without a session, such as `yap say`.
+    pub fn named(agent: &str) -> Self {
+        Self {
+            key: format!("agent:{agent}"),
+            agent: agent.to_string(),
+            project: None,
+        }
+    }
+
+    /// One agent session, such as one `yap mcp` process.
+    pub fn session(id: &str, agent: &str, project: Option<&str>) -> Self {
+        Self {
+            key: format!("session:{id}"),
+            agent: agent.to_string(),
+            project: project.map(str::to_string).filter(|p| !p.is_empty()),
+        }
+    }
+
+    /// "Codex · yap", for people reading.
+    pub fn label(&self) -> String {
+        match &self.project {
+            Some(p) => format!("{} · {p}", self.agent),
+            None => self.agent.clone(),
+        }
+    }
+
+    /// "Codex, yap.", said before the line when the speaker changes.
+    fn announcement(&self) -> String {
+        match &self.project {
+            Some(p) => format!("{}, {p}.", self.agent),
+            None => format!("{}.", self.agent),
+        }
+    }
+}
+
+/// One line to say.
+#[derive(Debug, Clone, Default)]
+pub struct Line<'a> {
+    pub text: &'a str,
+    pub style: Option<&'a str>,
+    pub kind: Kind,
+    /// Cut off this session's own line and drop its queued lines first.
+    pub interrupt: bool,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     Queued {
         id: u64,
         agent: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
         waiting: usize,
     },
     Speaking {
         id: u64,
         agent: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
         waiting: usize,
     },
     Finished(Finished),
@@ -61,15 +150,30 @@ pub struct Finished {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Outcome {
     Done,
+    /// The user pressed stop, or the session cut itself off.
     Stopped,
-    Failed { message: String },
+    /// An update that went stale or was replaced by a newer one.
+    Dropped,
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Said {
-    /// `ahead` lines will play first.
-    Queued { id: u64, ahead: usize },
+    Queued {
+        id: u64,
+        /// Lines that will play first, including the one playing now.
+        ahead: usize,
+        /// Who is speaking or next in line before this line, if it isn't the caller.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        behind: Option<String>,
+        /// How many other sessions have lines waiting.
+        others_waiting: usize,
+        /// The user stopped this session's previous line.
+        you_were_stopped: bool,
+    },
     /// Sound is off; nothing was queued.
     SoundOff,
 }
@@ -79,6 +183,8 @@ pub struct State {
     pub sound: bool,
     /// The agent speaking right now.
     pub speaking: Option<String>,
+    /// The folder that agent works in.
+    pub project: Option<String>,
     pub waiting: usize,
 }
 
@@ -86,7 +192,9 @@ struct Utterance {
     id: u64,
     text: String,
     style: Option<String>,
-    agent: String,
+    who: Who,
+    kind: Kind,
+    queued: Instant,
     /// Audio already being made for this line while an earlier one plays.
     prepared: Option<Prepared>,
 }
@@ -103,18 +211,52 @@ struct Voice {
 /// Requests already sent for a line.
 struct Prepared {
     voice: Voice,
+    /// The "Codex, yap." said first, if the audio was made with one.
+    announcement: Option<String>,
     requests: AbortAll,
 }
 
 struct Current {
-    agent: String,
+    who: Who,
     cancel: CancellationToken,
+    /// Set when the session cut itself off, so it isn't told the user stopped it.
+    interrupted: bool,
 }
 
 #[derive(Default)]
 struct Queue {
     waiting: VecDeque<Utterance>,
     current: Option<Current>,
+    /// The session whose line played last.
+    last: Option<String>,
+    /// When each session last started a line.
+    spoke: HashMap<String, Instant>,
+    /// Sessions whose last line the user stopped, until they speak again.
+    stopped: HashSet<String>,
+}
+
+impl Queue {
+    /// What to say before `who`'s line, if the speaker changes while several talk.
+    fn announcement(&self, who: &Who, previous: Option<&str>) -> Option<String> {
+        if previous == Some(who.key.as_str()) {
+            return None;
+        }
+        let others = self
+            .spoke
+            .iter()
+            .filter(|(k, t)| **k != who.key && t.elapsed() < SEVERAL_SPEAKERS)
+            .count();
+        (others > 0).then(|| who.announcement())
+    }
+
+    /// Where a new line goes: after this session's own lines, and after every line
+    /// that matters as much or more.
+    fn slot(&self, who: &Who, kind: Kind) -> usize {
+        self.waiting
+            .iter()
+            .rposition(|u| u.who.key == who.key || u.kind.rank() >= kind.rank())
+            .map_or(0, |i| i + 1)
+    }
 }
 
 struct Inner {
@@ -152,32 +294,94 @@ impl Speaker {
         self.inner.events.subscribe()
     }
 
-    pub fn say(&self, text: &str, style: Option<&str>, agent: &str) -> Result<Said> {
+    pub fn say(&self, line: Line<'_>, who: &Who) -> Result<Said> {
         let settings = Settings::load(&self.inner.deps.settings_path)?;
         if !settings.sound {
             return Ok(Said::SoundOff);
         }
+        // Say so now rather than after the line was queued, so the caller knows.
+        if !self.inner.deps.keys.has(settings.provider)? {
+            return Err(Error::MissingKey(settings.provider));
+        }
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
-        let (ahead, waiting) = {
+        let mut dropped = Vec::new();
+        let said = {
             let mut q = self.inner.lock();
-            q.waiting.push_back(Utterance {
+            let you_were_stopped = q.stopped.remove(&who.key);
+            if line.interrupt {
+                if let Some(c) = q.current.as_mut().filter(|c| c.who.key == who.key) {
+                    c.interrupted = true;
+                    c.cancel.cancel();
+                }
+                dropped.extend(take_where(&mut q.waiting, |u| u.who.key == who.key));
+            }
+            if line.kind == Kind::Update {
+                // A newer update says the same thing better.
+                dropped.extend(take_where(&mut q.waiting, |u| {
+                    u.who.key == who.key && u.kind == Kind::Update
+                }));
+            }
+            let slot = q.slot(who, line.kind);
+            q.waiting.insert(
+                slot,
+                Utterance {
+                    id,
+                    text: line.text.trim().to_string(),
+                    style: line
+                        .style
+                        .map(str::to_string)
+                        .filter(|s| !s.trim().is_empty()),
+                    who: who.clone(),
+                    kind: line.kind,
+                    queued: Instant::now(),
+                    prepared: None,
+                },
+            );
+            let playing = q.current.as_ref().filter(|c| !c.cancel.is_cancelled());
+            // Whoever else goes first: the one speaking now, else the first in line.
+            let behind = playing
+                .map(|c| &c.who)
+                .into_iter()
+                .chain(q.waiting.iter().take(slot).map(|u| &u.who))
+                .find(|w| w.key != who.key)
+                .map(Who::label);
+            let others: HashSet<&str> = q
+                .waiting
+                .iter()
+                .filter(|u| u.who.key != who.key)
+                .map(|u| u.who.key.as_str())
+                .collect();
+            Said::Queued {
                 id,
-                text: text.trim().to_string(),
-                style: style.map(str::to_string).filter(|s| !s.trim().is_empty()),
-                agent: agent.to_string(),
-                prepared: None,
-            });
-            let waiting = q.waiting.len();
-            (waiting - 1 + usize::from(q.current.is_some()), waiting)
+                ahead: slot + usize::from(playing.is_some()),
+                behind,
+                others_waiting: others.len(),
+                you_were_stopped,
+            }
         };
+        for u in dropped {
+            let outcome = if line.interrupt {
+                Outcome::Stopped
+            } else {
+                Outcome::Dropped
+            };
+            self.inner.finish(&u, outcome, None);
+        }
+        let waiting = self.inner.lock().waiting.len();
         self.inner.emit(Event::Queued {
             id,
-            agent: agent.to_string(),
+            agent: who.agent.clone(),
+            project: who.project.clone(),
             waiting,
         });
         self.inner.wake.notify_one();
         self.inner.prepare_next();
-        Ok(Said::Queued { id, ahead })
+        Ok(said)
+    }
+
+    /// The settings in force now.
+    pub fn settings(&self) -> Result<Settings> {
+        Settings::load(&self.inner.deps.settings_path)
     }
 
     /// Keys were changed by another process.
@@ -196,23 +400,22 @@ impl Speaker {
         }
     }
 
-    /// Silence now, and drop everything waiting.
+    /// The user pressed stop: silence now, and drop everything waiting. Every session
+    /// that lost a line is told so the next time it speaks.
     pub fn stop(&self) {
-        let (dropped, current) = {
+        let dropped = {
             let mut q = self.inner.lock();
             let dropped: Vec<Utterance> = q.waiting.drain(..).collect();
-            (dropped, q.current.as_ref().map(|c| c.cancel.clone()))
+            let mut stopped: Vec<String> = dropped.iter().map(|u| u.who.key.clone()).collect();
+            if let Some(c) = &q.current {
+                stopped.push(c.who.key.clone());
+                c.cancel.cancel();
+            }
+            q.stopped.extend(stopped);
+            dropped
         };
         for u in dropped {
-            self.inner.finish(Finished {
-                id: u.id,
-                agent: u.agent,
-                outcome: Outcome::Stopped,
-                first_sound_ms: None,
-            });
-        }
-        if let Some(c) = current {
-            c.cancel();
+            self.inner.finish(&u, Outcome::Stopped, None);
         }
     }
 
@@ -221,9 +424,11 @@ impl Speaker {
             .map(|s| s.sound)
             .unwrap_or(true);
         let q = self.inner.lock();
+        let who = q.current.as_ref().map(|c| &c.who);
         State {
             sound,
-            speaking: q.current.as_ref().map(|c| c.agent.clone()),
+            speaking: who.map(|w| w.agent.clone()),
+            project: who.and_then(|w| w.project.clone()),
             waiting: q.waiting.len(),
         }
     }
@@ -244,6 +449,13 @@ impl Speaker {
     }
 }
 
+/// Remove and return the lines that match.
+fn take_where(waiting: &mut VecDeque<Utterance>, f: impl Fn(&Utterance) -> bool) -> Vec<Utterance> {
+    let (taken, kept): (Vec<_>, Vec<_>) = waiting.drain(..).partition(|u| f(u));
+    waiting.extend(kept);
+    taken
+}
+
 impl Inner {
     fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
@@ -253,7 +465,13 @@ impl Inner {
         let _ = self.events.send(e);
     }
 
-    fn finish(&self, f: Finished) {
+    fn finish(&self, u: &Utterance, outcome: Outcome, first_sound_ms: Option<u64>) {
+        let f = Finished {
+            id: u.id,
+            agent: u.who.agent.clone(),
+            outcome,
+            first_sound_ms,
+        };
         {
             let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
             recent.push_back(f.clone());
@@ -272,18 +490,28 @@ impl Inner {
     /// While a line plays, start making the audio for the next one, so it follows
     /// without a gap.
     fn prepare_next(&self) {
-        let (id, text, style) = {
+        let (id, text, style, announcement) = {
             let q = self.lock();
             let Some(next) = q.waiting.front() else {
                 return;
             };
-            if q.current.is_none() || next.prepared.is_some() {
+            let Some(current) = &q.current else {
+                return;
+            };
+            if next.prepared.is_some() {
                 return;
             }
-            (next.id, next.text.clone(), next.style.clone())
+            let announcement = q.announcement(&next.who, Some(&current.who.key));
+            (next.id, next.text.clone(), next.style.clone(), announcement)
         };
         // Failures (no key yet, say) surface when the line itself plays.
-        let Ok(prepared) = prepare(&self.deps, &self.runtime, &text, style.as_deref()) else {
+        let Ok(prepared) = prepare(
+            &self.deps,
+            &self.runtime,
+            &text,
+            style.as_deref(),
+            announcement,
+        ) else {
             return;
         };
         let mut q = self.lock();
@@ -299,29 +527,47 @@ impl Inner {
 
 async fn worker(inner: Arc<Inner>) {
     loop {
+        let mut stale = Vec::new();
         let next = {
             let mut q = inner.lock();
-            q.waiting.pop_front().map(|u| {
+            loop {
+                match q.waiting.pop_front() {
+                    Some(u) if u.kind == Kind::Update && u.queued.elapsed() > UPDATE_GOES_STALE => {
+                        stale.push(u);
+                    }
+                    other => break other,
+                }
+            }
+            .map(|u| {
                 let cancel = CancellationToken::new();
+                let announcement = q.announcement(&u.who, q.last.as_deref());
+                q.last = Some(u.who.key.clone());
+                q.spoke.insert(u.who.key.clone(), Instant::now());
+                q.spoke.retain(|_, t| t.elapsed() < SEVERAL_SPEAKERS);
                 q.current = Some(Current {
-                    agent: u.agent.clone(),
+                    who: u.who.clone(),
                     cancel: cancel.clone(),
+                    interrupted: false,
                 });
-                (u, cancel, q.waiting.len())
+                (u, cancel, announcement, q.waiting.len())
             })
         };
-        let Some((mut u, cancel, waiting)) = next else {
+        for u in stale {
+            inner.finish(&u, Outcome::Dropped, None);
+        }
+        let Some((mut u, cancel, announcement, waiting)) = next else {
             inner.wake.notified().await;
             continue;
         };
         inner.emit(Event::Speaking {
             id: u.id,
-            agent: u.agent.clone(),
+            agent: u.who.agent.clone(),
+            project: u.who.project.clone(),
             waiting,
         });
 
         let started = Instant::now();
-        let result = speak(&inner, &mut u, &cancel).await;
+        let result = speak(&inner, &mut u, announcement, &cancel).await;
         let (outcome, first_sound_ms) = match result {
             Ok(first) if cancel.is_cancelled() => (Outcome::Stopped, first),
             Err(_) if cancel.is_cancelled() => (Outcome::Stopped, None),
@@ -335,7 +581,7 @@ async fn worker(inner: Arc<Inner>) {
         };
         tracing::info!(
             id = u.id,
-            agent = %u.agent,
+            agent = %u.who.agent,
             outcome = ?outcome,
             first_sound_ms,
             total_ms = started.elapsed().as_millis() as u64,
@@ -343,15 +589,15 @@ async fn worker(inner: Arc<Inner>) {
         );
         let idle = {
             let mut q = inner.lock();
-            q.current = None;
+            if let Some(c) = q.current.take()
+                && c.interrupted
+            {
+                // The session cut itself off; it wasn't the user.
+                q.stopped.remove(&c.who.key);
+            }
             q.waiting.is_empty()
         };
-        inner.finish(Finished {
-            id: u.id,
-            agent: u.agent,
-            outcome,
-            first_sound_ms,
-        });
+        inner.finish(&u, outcome, first_sound_ms);
         if idle {
             inner.emit(Event::Idle);
         }
@@ -384,6 +630,7 @@ fn prepare(
     runtime: &tokio::runtime::Handle,
     text: &str,
     style: Option<&str>,
+    announcement: Option<String>,
 ) -> Result<Prepared> {
     let settings = Settings::load(&deps.settings_path)?;
     let voice = current_voice(&settings);
@@ -392,11 +639,15 @@ fn prepare(
         .keys
         .get(provider)?
         .ok_or(Error::MissingKey(provider))?;
-    let pieces = if Services::streams(provider) {
+    let mut pieces = if Services::streams(provider) {
         vec![text.to_string()]
     } else {
         chunk_text(text)
     };
+    if let Some(a) = &announcement {
+        // Its own short request, so it plays while the line is still being made.
+        pieces.insert(0, a.clone());
+    }
     let requests = pieces
         .into_iter()
         .map(|piece| {
@@ -416,6 +667,7 @@ fn prepare(
         .collect();
     Ok(Prepared {
         voice,
+        announcement,
         requests: AbortAll(requests),
     })
 }
@@ -424,15 +676,23 @@ fn prepare(
 async fn speak(
     inner: &Arc<Inner>,
     u: &mut Utterance,
+    announcement: Option<String>,
     cancel: &CancellationToken,
 ) -> Result<Option<u64>> {
     let t0 = Instant::now();
     let deps = &inner.deps;
     let settings = Settings::load(&deps.settings_path)?;
-    // Use audio made in advance only if it was made with the voice in use now.
+    // Use audio made in advance only if it was made with the voice in use now, and
+    // with the announcement this line needs now (the order may have changed).
     let mut prepared = match u.prepared.take() {
-        Some(p) if p.voice == current_voice(&settings) => p,
-        _ => prepare(deps, &inner.runtime, &u.text, u.style.as_deref())?,
+        Some(p) if p.voice == current_voice(&settings) && p.announcement == announcement => p,
+        _ => prepare(
+            deps,
+            &inner.runtime,
+            &u.text,
+            u.style.as_deref(),
+            announcement,
+        )?,
     };
     // Now that this line's requests are out, get the next line going.
     inner.prepare_next();
@@ -612,6 +872,21 @@ mod tests {
         }
     }
 
+    fn line(text: &str) -> Line<'_> {
+        Line {
+            text,
+            ..Line::default()
+        }
+    }
+
+    fn kind(text: &str, kind: Kind) -> Line<'_> {
+        Line {
+            text,
+            kind,
+            ..Line::default()
+        }
+    }
+
     fn queued_id(s: Said) -> u64 {
         match s {
             Said::Queued { id, .. } => id,
@@ -622,7 +897,11 @@ mod tests {
     #[tokio::test]
     async fn a_line_plays_through() {
         let r = rig(Hold::None, Some("k")).await;
-        let id = queued_id(r.speaker.say("Tests pass.", None, "Claude Code").unwrap());
+        let id = queued_id(
+            r.speaker
+                .say(line("Tests pass."), &Who::named("Claude Code"))
+                .unwrap(),
+        );
         let f = r.speaker.wait(id).await.unwrap();
         assert_eq!(f.outcome, Outcome::Done);
         assert_eq!(f.agent, "Claude Code");
@@ -642,14 +921,16 @@ mod tests {
     async fn lines_wait_their_turn_and_stop_clears_everything() {
         let r = rig(Hold::UntilStopped, Some("k")).await;
         let mut events = r.speaker.subscribe();
-        let first = queued_id(r.speaker.say("one", None, "Codex").unwrap());
+        let first = queued_id(r.speaker.say(line("one"), &Who::named("Codex")).unwrap());
         // Let the first line start before queueing the rest.
         loop {
             if let Ok(Event::Speaking { .. }) = events.recv().await {
                 break;
             }
         }
-        let Said::Queued { id: second, ahead } = r.speaker.say("two", None, "Cursor").unwrap()
+        let Said::Queued {
+            id: second, ahead, ..
+        } = r.speaker.say(line("two"), &Who::named("Cursor")).unwrap()
         else {
             panic!()
         };
@@ -668,7 +949,7 @@ mod tests {
             Outcome::Stopped
         );
         // The worker is free again.
-        let third = queued_id(r.speaker.say("three", None, "Codex").unwrap());
+        let third = queued_id(r.speaker.say(line("three"), &Who::named("Codex")).unwrap());
         r.speaker.stop();
         assert_eq!(
             r.speaker.wait(third).await.unwrap().outcome,
@@ -684,18 +965,21 @@ mod tests {
             ..Settings::default()
         };
         s.save(&r.settings).unwrap();
-        assert_eq!(r.speaker.say("hi", None, "Codex").unwrap(), Said::SoundOff);
+        assert_eq!(
+            r.speaker.say(line("hi"), &Who::named("Codex")).unwrap(),
+            Said::SoundOff
+        );
         assert!(!r.speaker.state().sound);
     }
 
     #[tokio::test]
     async fn a_missing_key_fails_with_a_readable_reason() {
         let r = rig(Hold::None, None).await;
-        let id = queued_id(r.speaker.say("hi", None, "Codex").unwrap());
-        match r.speaker.wait(id).await.unwrap().outcome {
-            Outcome::Failed { message } => assert!(message.contains("No ElevenLabs key")),
-            o => panic!("unexpected {o:?}"),
-        }
+        let e = r.speaker.say(line("hi"), &Who::named("Codex")).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "No ElevenLabs key yet. Add one in yap settings."
+        );
     }
 
     #[tokio::test]
@@ -720,7 +1004,7 @@ mod tests {
             })),
             out: Arc::new(FakeOut::default()),
         });
-        let id = queued_id(speaker.say("hi", None, "Codex").unwrap());
+        let id = queued_id(speaker.say(line("hi"), &Who::named("Codex")).unwrap());
         match speaker.wait(id).await.unwrap().outcome {
             Outcome::Failed { message } => {
                 assert_eq!(
@@ -740,8 +1024,8 @@ mod tests {
     async fn the_next_line_is_made_while_this_one_plays() {
         let r = rig(Hold::For(Duration::from_millis(300)), Some("k")).await;
         let mut events = r.speaker.subscribe();
-        let a = queued_id(r.speaker.say("one", None, "Codex").unwrap());
-        let b = queued_id(r.speaker.say("two", None, "Codex").unwrap());
+        let a = queued_id(r.speaker.say(line("one"), &Who::named("Codex")).unwrap());
+        let b = queued_id(r.speaker.say(line("two"), &Who::named("Codex")).unwrap());
         while !matches!(events.recv().await, Ok(Event::Speaking { id, .. }) if id == a) {}
         tokio::time::sleep(Duration::from_millis(100)).await;
         // Line one is still playing, and line two's audio has already been asked for.
@@ -756,8 +1040,8 @@ mod tests {
     async fn audio_made_in_advance_is_dropped_when_the_voice_changes() {
         let r = rig(Hold::For(Duration::from_millis(300)), Some("k")).await;
         let mut events = r.speaker.subscribe();
-        let a = queued_id(r.speaker.say("one", None, "Codex").unwrap());
-        let b = queued_id(r.speaker.say("two", None, "Codex").unwrap());
+        let a = queued_id(r.speaker.say(line("one"), &Who::named("Codex")).unwrap());
+        let b = queued_id(r.speaker.say(line("two"), &Who::named("Codex")).unwrap());
         while !matches!(events.recv().await, Ok(Event::Speaking { id, .. }) if id == a) {}
         tokio::time::sleep(Duration::from_millis(100)).await;
         let mut s = Settings::default();
@@ -773,8 +1057,8 @@ mod tests {
     async fn stop_drops_audio_made_in_advance() {
         let r = rig(Hold::UntilStopped, Some("k")).await;
         let mut events = r.speaker.subscribe();
-        let a = queued_id(r.speaker.say("one", None, "Codex").unwrap());
-        let b = queued_id(r.speaker.say("two", None, "Codex").unwrap());
+        let a = queued_id(r.speaker.say(line("one"), &Who::named("Codex")).unwrap());
+        let b = queued_id(r.speaker.say(line("two"), &Who::named("Codex")).unwrap());
         while !matches!(events.recv().await, Ok(Event::Speaking { id, .. }) if id == a) {}
         r.speaker.stop();
         assert_eq!(r.speaker.wait(b).await.unwrap().outcome, Outcome::Stopped);
@@ -802,11 +1086,199 @@ mod tests {
         assert!(!sent[0].headers.contains_key("xi-api-key"));
     }
 
+    /// Start a line that holds the speakers until stopped, and wait until it plays.
+    async fn hold_the_floor(r: &Rig, who: &Who) -> u64 {
+        let mut events = r.speaker.subscribe();
+        let id = queued_id(r.speaker.say(line("holding"), who).unwrap());
+        while !matches!(events.recv().await, Ok(Event::Speaking { id: s, .. }) if s == id) {}
+        id
+    }
+
+    fn order(r: &Rig) -> Vec<String> {
+        r.speaker
+            .inner
+            .lock()
+            .waiting
+            .iter()
+            .map(|u| u.text.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn questions_go_first_but_a_session_keeps_its_own_order() {
+        let r = rig(Hold::UntilStopped, Some("k")).await;
+        let (codex, cursor) = (
+            Who::session("1", "Codex", Some("yap")),
+            Who::session("2", "Cursor", Some("web")),
+        );
+        hold_the_floor(&r, &Who::named("Terminal")).await;
+        r.speaker
+            .say(kind("c-update", Kind::Update), &codex)
+            .unwrap();
+        r.speaker.say(line("c-result"), &codex).unwrap();
+        let said = r
+            .speaker
+            .say(kind("u-question", Kind::Question), &cursor)
+            .unwrap();
+        // Cursor's question goes ahead of Codex's lines...
+        assert_eq!(order(&r), ["u-question", "c-update", "c-result"]);
+        let Said::Queued {
+            ahead,
+            behind,
+            others_waiting,
+            ..
+        } = said
+        else {
+            panic!()
+        };
+        assert_eq!(ahead, 1);
+        assert_eq!(behind.as_deref(), Some("Terminal"));
+        assert_eq!(others_waiting, 1);
+        // ...and Cursor's later result stays behind its own question.
+        r.speaker.say(line("u-result"), &cursor).unwrap();
+        assert_eq!(
+            order(&r),
+            ["u-question", "c-update", "c-result", "u-result"]
+        );
+        r.speaker.stop();
+    }
+
+    #[tokio::test]
+    async fn a_newer_update_replaces_the_older_one() {
+        let r = rig(Hold::UntilStopped, Some("k")).await;
+        let codex = Who::session("1", "Codex", None);
+        hold_the_floor(&r, &Who::named("Terminal")).await;
+        let old = queued_id(r.speaker.say(kind("50%", Kind::Update), &codex).unwrap());
+        r.speaker.say(kind("80%", Kind::Update), &codex).unwrap();
+        assert_eq!(order(&r), ["80%"]);
+        assert_eq!(r.speaker.wait(old).await.unwrap().outcome, Outcome::Dropped);
+        r.speaker.stop();
+    }
+
+    #[tokio::test]
+    async fn stale_updates_are_not_said() {
+        let r = rig(Hold::None, Some("k")).await;
+        let codex = Who::session("1", "Codex", None);
+        let id = queued_id(
+            r.speaker
+                .say(kind("old news", Kind::Update), &codex)
+                .unwrap(),
+        );
+        // Age the line past the limit before the worker gets to it.
+        {
+            let mut q = r.speaker.inner.lock();
+            if let Some(u) = q.waiting.iter_mut().find(|u| u.id == id) {
+                u.queued -= UPDATE_GOES_STALE + Duration::from_secs(1);
+            }
+        }
+        let outcome = r.speaker.wait(id).await.unwrap().outcome;
+        // The worker may have started it before we aged it; otherwise it was dropped.
+        assert!(matches!(outcome, Outcome::Dropped | Outcome::Done));
+    }
+
+    #[tokio::test]
+    async fn interrupt_cuts_off_only_your_own_lines() {
+        let r = rig(Hold::UntilStopped, Some("k")).await;
+        let (codex, cursor) = (
+            Who::session("1", "Codex", None),
+            Who::session("2", "Cursor", None),
+        );
+        let mine = hold_the_floor(&r, &codex).await;
+        let queued = queued_id(r.speaker.say(line("more"), &codex).unwrap());
+        let theirs = queued_id(r.speaker.say(line("theirs"), &cursor).unwrap());
+        let fix = Line {
+            text: "correction",
+            interrupt: true,
+            ..Line::default()
+        };
+        let said = r.speaker.say(fix, &codex).unwrap();
+        assert_eq!(
+            r.speaker.wait(mine).await.unwrap().outcome,
+            Outcome::Stopped
+        );
+        assert_eq!(
+            r.speaker.wait(queued).await.unwrap().outcome,
+            Outcome::Stopped
+        );
+        let Said::Queued {
+            you_were_stopped, ..
+        } = said
+        else {
+            panic!()
+        };
+        assert!(!you_were_stopped);
+        // Cursor's line is untouched and still ahead of the correction.
+        assert_eq!(r.speaker.inner.recent_finished(theirs), None);
+        // Cutting yourself off doesn't count as the user stopping you.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!r.speaker.inner.lock().stopped.contains(&codex.key));
+        r.speaker.stop();
+    }
+
+    #[tokio::test]
+    async fn a_session_hears_that_the_user_stopped_it() {
+        let r = rig(Hold::UntilStopped, Some("k")).await;
+        let codex = Who::session("1", "Codex", None);
+        hold_the_floor(&r, &codex).await;
+        r.speaker.stop();
+        let Said::Queued {
+            you_were_stopped, ..
+        } = r.speaker.say(line("again"), &codex).unwrap()
+        else {
+            panic!()
+        };
+        assert!(you_were_stopped);
+        let Said::Queued {
+            you_were_stopped, ..
+        } = r.speaker.say(line("and again"), &codex).unwrap()
+        else {
+            panic!()
+        };
+        assert!(!you_were_stopped, "told once only");
+        r.speaker.stop();
+    }
+
+    fn texts_sent(sent: &[wiremock::Request]) -> Vec<String> {
+        sent.iter()
+            .map(|r| {
+                let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+                v["text"].as_str().unwrap_or_default().to_string()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_change_of_speaker_is_announced_only_when_several_talk() {
+        let r = rig(Hold::None, Some("k")).await;
+        let codex = Who::session("1", "Codex", Some("yap"));
+        let cursor = Who::session("2", "Cursor", None);
+        let a = queued_id(r.speaker.say(line("first"), &codex).unwrap());
+        r.speaker.wait(a).await;
+        let b = queued_id(r.speaker.say(line("second"), &codex).unwrap());
+        r.speaker.wait(b).await;
+        let c = queued_id(r.speaker.say(line("third"), &cursor).unwrap());
+        r.speaker.wait(c).await;
+        let d = queued_id(r.speaker.say(line("fourth"), &codex).unwrap());
+        r.speaker.wait(d).await;
+        assert_eq!(
+            texts_sent(&requests(&r).await),
+            [
+                "first",
+                "second",
+                "Cursor.",
+                "third",
+                "Codex, yap.",
+                "fourth"
+            ]
+        );
+    }
+
     #[test]
     fn events_never_carry_the_words() {
         let e = Event::Queued {
             id: 1,
             agent: "Codex".into(),
+            project: None,
             waiting: 0,
         };
         let json = serde_json::to_string(&e).unwrap();

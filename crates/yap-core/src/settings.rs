@@ -76,7 +76,7 @@ pub struct VoiceChoice {
 }
 
 impl VoiceChoice {
-    fn new(model: &str, voice: &str) -> Self {
+    pub fn new(model: &str, voice: &str) -> Self {
         Self {
             model: model.into(),
             voice: voice.into(),

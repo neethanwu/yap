@@ -93,9 +93,13 @@ impl Client {
     /// Make sure a server of this exact version is running, starting one if needed.
     pub async fn ensure(&self, paths: &Paths) -> CliResult {
         match self.health().await {
-            Some(h) if h.version == VERSION => return Ok(()),
+            Some(h) if !older(&h.version, VERSION) => {
+                // Ours, or newer: an agent session started before an update still runs
+                // the old binary, and must not replace the new server with itself.
+                return Ok(());
+            }
             Some(h) => {
-                // An older build is still running (common while developing): replace it.
+                // An older build is still running (after an update, or while developing).
                 let _ = self.post("/api/shutdown", &serde_json::json!({})).await;
                 for _ in 0..30 {
                     if self.health().await.is_none() {
@@ -139,6 +143,17 @@ impl Client {
     }
 }
 
+/// Whether version `a` is older than `b` (dotted numbers; anything unreadable counts as 0).
+pub fn older(a: &str, b: &str) -> bool {
+    let parse = |v: &str| -> Vec<u64> {
+        v.split(['.', '-', '+'])
+            .take(3)
+            .map(|p| p.parse().unwrap_or(0))
+            .collect()
+    };
+    parse(a) < parse(b)
+}
+
 async fn read(res: reqwest::Response) -> CliResult<Value> {
     let ok = res.status().is_success();
     let body: Value = res.json().await.map_err(|e| e.to_string())?;
@@ -177,4 +192,17 @@ fn spawn_server(paths: &Paths) -> CliResult {
         cmd.process_group(0); // Ctrl-C in this terminal shouldn't reach it.
     }
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::older;
+
+    #[test]
+    fn only_an_older_server_is_replaced() {
+        assert!(older("0.2.0", "0.2.1"));
+        assert!(older("0.2.9", "0.10.0"));
+        assert!(!older("0.3.0", "0.2.9"));
+        assert!(!older("0.2.1", "0.2.1"));
+    }
 }

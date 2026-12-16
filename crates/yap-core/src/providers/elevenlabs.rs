@@ -23,8 +23,20 @@ pub async fn synthesize(s: &Services, req: &SpeechRequest<'_>) -> Result<AudioRe
         "{}/v1/text-to-speech/{}/stream",
         s.endpoints.elevenlabs, req.choice.voice
     );
+    // Models that read audio tags take the line's style as a leading tag.
+    let tagged;
+    let text = match req.style {
+        Some(style)
+            if crate::skill::Markup::for_model(ProviderId::Elevenlabs, model)
+                == crate::skill::Markup::ElevenTags =>
+        {
+            tagged = format!("[{}] {}", style.trim(), req.text);
+            tagged.as_str()
+        }
+        _ => req.text,
+    };
     let body = json!({
-        "text": req.text,
+        "text": text,
         "model_id": model,
         // ElevenLabs accepts 0.7–1.2.
         "voice_settings": { "speed": req.speed.clamp(0.7, 1.2) },

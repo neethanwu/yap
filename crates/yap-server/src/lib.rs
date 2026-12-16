@@ -20,7 +20,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_util::sync::CancellationToken;
 use yap_core::VERSION;
 use yap_core::paths::HOST;
-use yap_core::speaker::{Said, Speaker};
+use yap_core::speaker::{Kind, Line, Said, Speaker, Who};
 
 #[derive(Clone)]
 struct App {
@@ -39,6 +39,7 @@ pub fn router(speaker: Speaker, port: u16, shutdown: CancellationToken) -> Route
         .route("/api/health", get(health))
         .route("/api/state", get(state))
         .route("/api/say", post(say))
+        .route("/api/skill", get(skill))
         .route("/api/stop", post(stop))
         .route("/api/warm", post(warm))
         .route("/api/keys-changed", post(keys_changed))
@@ -112,6 +113,15 @@ struct SayBody {
     text: String,
     style: Option<String>,
     agent: Option<String>,
+    /// One agent session, e.g. one `yap mcp` process. Lines from a session keep their
+    /// order, and `interrupt` only reaches that session's lines.
+    session: Option<String>,
+    /// The folder the agent works in.
+    project: Option<String>,
+    #[serde(default)]
+    kind: Kind,
+    #[serde(default)]
+    interrupt: bool,
     #[serde(default)]
     wait: bool,
 }
@@ -125,8 +135,22 @@ async fn say(State(app): State<App>, Json(b): Json<SayBody>) -> Response {
         .as_deref()
         .filter(|a| !a.trim().is_empty())
         .unwrap_or("yap");
-    let said = match app.speaker.say(&b.text, b.style.as_deref(), agent) {
+    let who = match b.session.as_deref().filter(|s| !s.is_empty()) {
+        Some(id) => Who::session(id, agent, b.project.as_deref()),
+        None => Who::named(agent),
+    };
+    let line = Line {
+        text: &b.text,
+        style: b.style.as_deref(),
+        kind: b.kind,
+        interrupt: b.interrupt,
+    };
+    let said = match app.speaker.say(line, &who) {
         Ok(s) => s,
+        // Something the user can fix in settings.
+        Err(e @ (yap_core::Error::MissingKey(_) | yap_core::Error::MissingVoice(_))) => {
+            return error(StatusCode::CONFLICT, &e.to_string());
+        }
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
     match said {
@@ -135,6 +159,14 @@ async fn say(State(app): State<App>, Json(b): Json<SayBody>) -> Response {
             None => error(StatusCode::SERVICE_UNAVAILABLE, "yap is shutting down"),
         },
         said => Json(said).into_response(),
+    }
+}
+
+/// The skill text for the settings in force now.
+async fn skill(State(app): State<App>) -> Response {
+    match app.speaker.settings() {
+        Ok(s) => Json(json!({ "skill": yap_core::skill::skill(&s) })).into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
 }
 
@@ -253,7 +285,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn say_reports_a_missing_key_when_waiting() {
+    async fn say_reports_a_missing_key_at_once() {
         let dir = tempfile::tempdir().unwrap();
         let req = axum::http::Request::post("/api/say")
             .header("host", "127.0.0.1:7999")
@@ -261,10 +293,11 @@ mod tests {
             .body(Body::from(r#"{"text":"hi","agent":"Codex","wait":true}"#))
             .unwrap();
         let (s, body) = call(app(&dir), req).await;
-        assert_eq!(s, StatusCode::OK);
-        assert_eq!(body["status"], "finished");
-        assert_eq!(body["finished"]["agent"], "Codex");
-        assert_eq!(body["finished"]["outcome"]["kind"], "failed");
+        assert_eq!(s, StatusCode::CONFLICT);
+        assert_eq!(
+            body["error"],
+            "No ElevenLabs key yet. Add one in yap settings."
+        );
     }
 
     #[tokio::test]

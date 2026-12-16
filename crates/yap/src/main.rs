@@ -2,6 +2,7 @@
 //! the MCP server an agent launches, or a command typed in a terminal.
 
 mod daemon;
+mod mcp;
 
 /// `println!` without the panic when stdout is closed early (`yap voices | head`).
 macro_rules! out {
@@ -17,10 +18,10 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use yap_core::VERSION;
-use yap_core::keys;
 use yap_core::paths::Paths;
 use yap_core::providers::Services;
 use yap_core::settings::{ProviderId, Settings};
+use yap_core::{agents, keys};
 
 use daemon::{CliResult, Client};
 
@@ -80,6 +81,18 @@ enum Command {
         #[arg(long)]
         voice: Option<String>,
     },
+    /// List the agents on this Mac and whether yap is connected to them.
+    Agents,
+    /// Connect yap to an agent (or "all" installed ones): MCP server, permission, skill.
+    Connect {
+        /// An agent id from `yap agents`, or "all".
+        agent: String,
+    },
+    /// Disconnect yap from an agent, removing only what yap added.
+    Disconnect {
+        /// An agent id from `yap agents`, or "all".
+        agent: String,
+    },
     /// Run the MCP server. Agents start this for you.
     Mcp,
     /// Print the skill agents receive.
@@ -103,7 +116,6 @@ impl Command {
     /// For commands later milestones build.
     fn milestone(&self) -> Option<&'static str> {
         match self {
-            Command::Mcp | Command::Skill | Command::Setup => Some("M2"),
             Command::Open => Some("M3"),
             _ => None,
         }
@@ -174,7 +186,26 @@ async fn run(command: Command, paths: Paths) -> CliResult {
             }
             Ok(())
         }
-        Command::Open | Command::Setup | Command::Mcp | Command::Skill | Command::Version => {
+        Command::Mcp => mcp::run(paths).await,
+        Command::Agents => {
+            for a in agents::list(&agents::Env::detect(&paths)) {
+                out!("{:<15} {:<15} {}", a.id, a.name, agent_state(&a));
+            }
+            Ok(())
+        }
+        Command::Connect { agent } => connect(&paths, &agent, true),
+        Command::Disconnect { agent } => connect(&paths, &agent, false),
+        Command::Setup => {
+            connect(&paths, "all", true)?;
+            out!("Settings open with `yap open` once the app is built (M3).");
+            Ok(())
+        }
+        Command::Skill => {
+            let settings = load_settings(&paths)?;
+            out!("{}", yap_core::skill::skill(&settings));
+            Ok(())
+        }
+        Command::Open | Command::Version => {
             unreachable!("handled in main")
         }
     }
@@ -271,6 +302,19 @@ async fn status(paths: &Paths) -> CliResult {
         })
         .collect();
     out!("Keys     {}", keys.join(" · "));
+    let found: Vec<String> = agents::list(&agents::Env::detect(paths))
+        .into_iter()
+        .filter(|a| a.installed || a.connected)
+        .map(|a| format!("{} {}", a.name, agent_state(&a)))
+        .collect();
+    out!(
+        "Agents   {}",
+        if found.is_empty() {
+            "none found".into()
+        } else {
+            found.join(" · ")
+        }
+    );
     let client = Client::new(paths);
     match client.health().await {
         None => out!("yap      not running (starts when something speaks)"),
@@ -381,8 +425,68 @@ fn use_voice(
     settings
         .save(&paths.settings())
         .map_err(|e| e.to_string())?;
+    // The markup the agents are told about depends on the model.
+    agents::refresh_skills(
+        &agents::Env::detect(paths),
+        &yap_core::skill::skill(&settings),
+    )
+    .map_err(|e| e.to_string())?;
     out!("Now using {summary}.");
     Ok(())
+}
+
+fn agent_state(a: &agents::Status) -> String {
+    let state = match (a.installed, a.connected) {
+        (_, true) => "Ready",
+        (true, false) => "Off",
+        (false, false) => "Not on this Mac",
+    };
+    match &a.note {
+        Some(n) => format!("{state} · {n}"),
+        None => state.to_string(),
+    }
+}
+
+/// Connect or disconnect one agent, or every installed one with "all".
+fn connect(paths: &Paths, id: &str, on: bool) -> CliResult {
+    let env = agents::Env::detect(paths);
+    let settings = load_settings(paths)?;
+    let skill = yap_core::skill::skill(&settings);
+    let ids: Vec<&str> = if id == "all" {
+        agents::list(&env)
+            .into_iter()
+            .filter(|a| if on { a.installed } else { a.connected })
+            .map(|a| a.id)
+            .collect()
+    } else {
+        vec![id]
+    };
+    if ids.is_empty() {
+        out!(
+            "No agents to {}.",
+            if on { "connect" } else { "disconnect" }
+        );
+    }
+    let mut failed = false;
+    for id in ids {
+        let done = if on {
+            agents::connect(&env, id, &skill)
+        } else {
+            agents::disconnect(&env, id)
+        };
+        match done {
+            Ok(msg) => out!("{id}: {msg}"),
+            Err(e) => {
+                failed = true;
+                eprintln!("{id}: {e}");
+            }
+        }
+    }
+    if failed {
+        Err("some agents weren't changed (see above)".into())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

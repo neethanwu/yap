@@ -1,0 +1,246 @@
+//! What agents are told about their voice: the skill text (sent as MCP instructions and
+//! written as SKILL.md) and the `speak` tool's description.
+//!
+//! yap never decides what an agent says. It explains the channel and what's happening
+//! on it, and the agent judges how to talk.
+
+use crate::settings::{HowOften, ProviderId, Settings};
+
+/// Which inline markup a model understands. Markup in the wrong style is read aloud,
+/// so the agent is told about exactly one style, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Markup {
+    /// ElevenLabs v3 and v4: `[laughs]`, `[whispers]`, `[excited]`.
+    ElevenTags,
+    /// Fish S2: `[excited]` at the start of a sentence, `[break]`.
+    FishS2,
+    /// Fish S3 / Drama 3: `[direction]`, `<emphasis>…</emphasis>`, `[pause]`.
+    FishS3,
+    /// Gemini 2.5 / 3.1 TTS: `[sigh]`, `[short pause]`.
+    Gemini,
+    /// MiniMax speech: `(laughs)`, `(sighs)`.
+    MiniMax,
+    /// Plain text only.
+    None,
+}
+
+impl Markup {
+    pub fn for_model(provider: ProviderId, model: &str) -> Self {
+        let m = model.to_ascii_lowercase();
+        match provider {
+            ProviderId::Elevenlabs => eleven(&m),
+            ProviderId::Fish => fish(&m),
+            ProviderId::Openrouter => {
+                let (family, name) = m.split_once('/').unwrap_or(("", m.as_str()));
+                match family {
+                    "elevenlabs" => eleven(&name.replace('-', "_")),
+                    "fish-audio" => fish(name),
+                    "google" if name.contains("tts") && !name.contains("3.8") => Markup::Gemini,
+                    "minimax" => Markup::MiniMax,
+                    _ => Markup::None,
+                }
+            }
+        }
+    }
+
+    fn guide(self) -> &'static str {
+        match self {
+            Markup::ElevenTags => {
+                "Your voice understands audio tags in square brackets, placed where the change happens: \
+                 [laughs] [sighs] [whispers] [excited] [curious] [relieved] [sarcastic] [clears throat]. \
+                 Pause with ... or a dash. Use one or two per line at most; in other languages keep the tags in English."
+            }
+            Markup::FishS2 => {
+                "Your voice understands a direction in square brackets at the start of a sentence, \
+                 like [excited], [whispering], [soft tone] or [sighing], at most three per sentence. \
+                 Pause with [break] or [long-break]. Keep tags in English."
+            }
+            Markup::FishS3 => {
+                "Your voice understands a direction in square brackets, like [calm] or [laughing], \
+                 sounds like [sigh] [laugh] [breath], pauses with [pause], and paired tags such as \
+                 <emphasis>word</emphasis>, <whisper>…</whisper> and <slow>…</slow>. Use them lightly."
+            }
+            Markup::Gemini => {
+                "Your voice understands sounds and pauses in square brackets: [sigh] [laughing] [uhm] \
+                 [whispering] [short pause] [long pause]. Put emotion in style, not in tags."
+            }
+            Markup::MiniMax => {
+                "Your voice understands sounds in round brackets: (laughs) (chuckle) (sighs) (breath). \
+                 Use them lightly."
+            }
+            Markup::None => {
+                "Your voice reads plain text only. Don't write tags in brackets: they would be read out. \
+                 Shape the delivery with punctuation: commas and ... for pauses, short sentences for pace."
+            }
+        }
+    }
+}
+
+fn eleven(model: &str) -> Markup {
+    if model.contains("v3") || model.contains("v4") {
+        Markup::ElevenTags
+    } else {
+        Markup::None
+    }
+}
+
+fn fish(model: &str) -> Markup {
+    if model.starts_with("s1") {
+        Markup::None
+    } else if model.starts_with("s2") {
+        Markup::FishS2
+    } else {
+        Markup::FishS3
+    }
+}
+
+/// Whether `style` reaches the voice for this model.
+pub fn style_works(provider: ProviderId, model: &str) -> bool {
+    match provider {
+        // Sent as a leading tag on models that read tags.
+        ProviderId::Elevenlabs => Markup::for_model(provider, model) == Markup::ElevenTags,
+        ProviderId::Fish => true,
+        // OpenRouter passes it on as `instructions` where the model takes them; the
+        // catalog knows which, so be modest here.
+        ProviderId::Openrouter => {
+            let m = model.to_ascii_lowercase();
+            m.starts_with("fish-audio/") || m.starts_with("google/") || m.starts_with("qwen")
+        }
+    }
+}
+
+fn how_often(h: HowOften) -> (&'static str, &'static str) {
+    match h {
+        HowOften::Chatty => (
+            "Chatty",
+            "Speak after most turns where you did real work: a short wrap-up, plus anything you need from the user.",
+        ),
+        HowOften::Balanced => (
+            "Balanced",
+            "Speak when a colleague would walk over: you finished something that matters, you're blocked \
+             and need a decision, or you found something surprising or risky. Stay quiet through routine steps.",
+        ),
+        HowOften::Quiet => (
+            "Quiet",
+            "Speak only when you need the user: a question, a blocker, or something that must not wait.",
+        ),
+    }
+}
+
+/// The whole skill, for the settings in force now.
+pub fn skill(settings: &Settings) -> String {
+    let provider = settings.provider;
+    let model = &settings.choice(provider).model;
+    let markup = Markup::for_model(provider, model);
+    let (often_name, often) = how_often(settings.how_often);
+    let style = if style_works(provider, model) {
+        "style sets the tone of a whole line, like \"calm\" or \"warm and upbeat\". Use it when the tone matters."
+    } else {
+        "style has no effect with this voice; leave it out."
+    };
+    format!(
+        "# You have a voice now
+
+yap is not text-to-speech for your replies. It is a new channel to the user: your voice,
+in the room with them, even when they are not looking at the screen.
+
+Use it together with what you already have. The chat, files, pages and the screen are
+still yours. Good communication puts each part of a message where it lands best, and
+often uses more than one: say the gist out loud while the detail waits on screen.
+
+## Talking well
+- Lead with what matters. A listener can't scroll back.
+- Sound like a person across the desk, not a document read aloud.
+- Names, numbers, paths and code are easier to read than to hear.
+- If you need an answer, end on the question.
+- Speak the language the user writes to you in.
+- Never say secrets, keys or tokens.
+
+## How often: {often_name}
+{often}
+This is the user's hint. You still decide when something is worth saying.
+
+## When other agents are talking
+- The user may have several agents working at once. You all share one voice and one queue,
+  and yap tells the user who is talking when the speaker changes.
+- speak tells you who is ahead of you and how many others are waiting. When others are
+  waiting, say less.
+- Mark what kind of line it is: kind \"question\" when you need an answer, \"update\" for
+  progress, \"result\" otherwise. Questions go first; an update that waits too long is
+  dropped, and a newer update replaces your older one, so updates never arrive stale.
+- If speak says the user stopped your last line, take the hint: say less, or write it instead.
+
+## How your voice works
+- speak returns at once and plays in the background. Say the gist as soon as you know it;
+  you don't have to finish the work first. The first words start sooner when the first sentence is short.
+- Several speak calls from you play back to back, so you can start with the point and add to it.
+- If you got something wrong, speak again with interrupt: true to cut yourself off and correct it.
+  It only ever cuts off your own lines.
+
+## Your voice
+{}
+{style}
+",
+        markup.guide()
+    )
+}
+
+/// The `speak` tool's description: short, because the skill carries the detail.
+pub const SPEAK_DESCRIPTION: &str = "Say something out loud to the user. Write it for the ear: the point first, short, \
+conversational, no markdown, code, paths or URLs. Returns at once and plays in the background; \
+the result tells you if you're queued behind another agent.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::VoiceChoice;
+
+    #[test]
+    fn markup_follows_the_model() {
+        use Markup::*;
+        let cases = [
+            (ProviderId::Elevenlabs, "eleven_v4_turbo", ElevenTags),
+            (
+                ProviderId::Elevenlabs,
+                "eleven_v3_conversational",
+                ElevenTags,
+            ),
+            (ProviderId::Elevenlabs, "eleven_flash_v2_5", None),
+            (ProviderId::Elevenlabs, "eleven_multilingual_v2", None),
+            (ProviderId::Fish, "s3-pro", FishS3),
+            (ProviderId::Fish, "s2-pro", FishS2),
+            (ProviderId::Fish, "s1", None),
+            (ProviderId::Openrouter, "elevenlabs/eleven-v3", ElevenTags),
+            (ProviderId::Openrouter, "elevenlabs/eleven-flash-v2.5", None),
+            (ProviderId::Openrouter, "fish-audio/s2-pro", FishS2),
+            (
+                ProviderId::Openrouter,
+                "google/gemini-2.5-flash-tts",
+                Gemini,
+            ),
+            (ProviderId::Openrouter, "google/gemini-3.8-tts", None),
+            (ProviderId::Openrouter, "minimax/speech-2.8-hd", MiniMax),
+            (ProviderId::Openrouter, "qwen/qwen3-tts-1.7b", None),
+        ];
+        for (p, m, want) in cases {
+            assert_eq!(Markup::for_model(p, m), want, "{m}");
+        }
+    }
+
+    #[test]
+    fn the_skill_matches_the_settings() {
+        let mut s = Settings::default();
+        let text = skill(&s);
+        assert!(text.contains("## How often: Balanced"));
+        assert!(text.contains("[laughs]"));
+        assert!(text.contains("style sets the tone"));
+
+        s.elevenlabs = VoiceChoice::new("eleven_flash_v2_5", "x");
+        s.how_often = HowOften::Quiet;
+        let text = skill(&s);
+        assert!(text.contains("## How often: Quiet"));
+        assert!(text.contains("plain text only"));
+        assert!(!text.contains("[laughs]"));
+        assert!(text.contains("style has no effect"));
+    }
+}
