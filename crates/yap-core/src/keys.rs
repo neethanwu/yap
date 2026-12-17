@@ -99,6 +99,24 @@ impl KeyStore for Box<dyn KeyStore> {
 }
 
 /// The store this process should use.
+/// A key as the settings page shows it: its prefix and last four characters, e.g.
+/// `sk_••••••••••••4f2a`. Short keys show nothing but dots.
+pub fn masked(key: &str) -> String {
+    let key = key.trim();
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() < 12 {
+        return "•".repeat(12);
+    }
+    let prefix: String = chars
+        .iter()
+        .take(4)
+        .position(|c| *c == '_' || *c == '-')
+        .map(|i| chars[..=i].iter().collect())
+        .unwrap_or_default();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}{}{tail}", "•".repeat(12))
+}
+
 pub fn open(paths: &Paths) -> Box<dyn KeyStore> {
     let file = std::env::var("YAP_KEYCHAIN").is_ok_and(|v| v == "file");
     if file || !cfg!(target_os = "macos") {
@@ -246,6 +264,13 @@ impl KeyStore for FileKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masked_keys_show_only_their_ends() {
+        assert_eq!(masked("sk_0123456789abcdef4f2a"), "sk_••••••••••••4f2a");
+        assert_eq!(masked("0123456789abcdef9876"), "••••••••••••9876");
+        assert_eq!(masked("short"), "••••••••••••");
+    }
 
     #[test]
     fn file_keys_round_trip_with_private_permissions() {

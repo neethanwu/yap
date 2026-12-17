@@ -139,8 +139,7 @@ pub async fn voices(s: &Services, model: &str) -> Result<Vec<Voice>> {
         .map(|v| Voice {
             name: v.clone(),
             id: v,
-            description: String::new(),
-            preview: None,
+            ..Voice::default()
         })
         .collect())
 }

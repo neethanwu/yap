@@ -44,27 +44,25 @@ pub async fn synthesize(s: &Services, req: &SpeechRequest<'_>) -> Result<AudioRe
     })
 }
 
-/// The user's own voices first, then the library's most used.
+/// The user's own voices.
 pub async fn voices(s: &Services, key: &str) -> Result<Vec<Voice>> {
-    let mine = page(s, key, &[("page_size", "50"), ("self", "true")]).await?;
-    let popular = page(s, key, &[("page_size", "30"), ("sort_by", "task_count")]).await?;
-    let mut out: Vec<Voice> = mine
-        .into_iter()
-        .map(|mut v| {
-            v.description = if v.description.is_empty() {
-                "yours".into()
-            } else {
-                format!("yours · {}", v.description)
-            };
-            v
-        })
-        .collect();
-    for v in popular {
-        if !out.iter().any(|o| o.id == v.id) {
-            out.push(v);
+    page(s, key, &[("page_size", "100"), ("self", "true")]).await
+}
+
+/// A search of Fish's library, most used first. Fish marks no voices as its own, so
+/// without a query there is nothing to list: community voices only come from a search.
+pub async fn library(s: &Services, key: &str, query: Option<&str>) -> Result<Vec<Voice>> {
+    match query.map(str::trim).filter(|q| !q.is_empty()) {
+        Some(q) => {
+            page(
+                s,
+                key,
+                &[("page_size", "30"), ("title", q), ("sort_by", "task_count")],
+            )
+            .await
         }
+        None => Ok(Vec::new()),
     }
-    Ok(out)
 }
 
 async fn page(s: &Services, key: &str, query: &[(&str, &str)]) -> Result<Vec<Voice>> {
@@ -85,27 +83,28 @@ async fn page(s: &Services, key: &str, query: &[(&str, &str)]) -> Result<Vec<Voi
         .flatten()
         .map(|v| Voice {
             id: v["_id"].as_str().unwrap_or_default().into(),
-            name: v["title"].as_str().unwrap_or_default().into(),
-            description: [
-                v["languages"]
-                    .as_array()
-                    .map(|l| {
-                        l.iter()
-                            .filter_map(|x| x.as_str())
-                            .collect::<Vec<_>>()
-                            .join("/")
-                    })
-                    .unwrap_or_default(),
-                v["author"]["nickname"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string(),
-            ]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · "),
+            name: v["title"].as_str().unwrap_or_default().trim().into(),
+            description: v["description"]
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(80)
+                .collect(),
+            language: v["languages"]
+                .as_array()
+                .map(|l| {
+                    l.iter()
+                        .filter_map(|x| x.as_str())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .filter(|l| !l.is_empty()),
             preview: v["samples"][0]["audio"].as_str().map(Into::into),
+            ..Voice::default()
         })
         .collect())
 }

@@ -73,6 +73,9 @@ pub enum HowOften {
 pub struct VoiceChoice {
     pub model: String,
     pub voice: String,
+    /// The voice's name, when it was chosen somewhere that knew it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub voice_name: String,
 }
 
 impl VoiceChoice {
@@ -80,8 +83,34 @@ impl VoiceChoice {
         Self {
             model: model.into(),
             voice: voice.into(),
+            voice_name: String::new(),
         }
     }
+}
+
+/// A change to some settings. Absent fields stay as they are.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Patch {
+    pub sound: Option<bool>,
+    pub provider: Option<ProviderId>,
+    pub speed: Option<f32>,
+    pub how_often: Option<HowOften>,
+    pub welcomed: Option<bool>,
+    /// The service `model` and `voice` belong to; the one in use if left out.
+    pub service: Option<ProviderId>,
+    pub model: Option<String>,
+    pub voice: Option<String>,
+    pub voice_name: Option<String>,
+}
+
+/// What a patch changed that others need to hear about.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Changed {
+    /// The skill agents get depends on it: service, model in use, how often.
+    pub skill: bool,
+    /// The service in use: get a connection to it ready.
+    pub provider: bool,
 }
 
 pub const SPEEDS: [f32; 4] = [0.9, 1.0, 1.1, 1.25];
@@ -132,6 +161,58 @@ impl Settings {
             ProviderId::Fish => &mut self.fish,
             ProviderId::Openrouter => &mut self.openrouter,
         }
+    }
+
+    /// Apply a patch. Speeds outside 0.5–2 are brought in range; an empty model or voice
+    /// is refused.
+    pub fn apply(&mut self, patch: Patch) -> Result<Changed> {
+        let before = self.clone();
+        if let Some(v) = patch.sound {
+            self.sound = v;
+        }
+        if let Some(p) = patch.provider {
+            self.provider = p;
+        }
+        if let Some(v) = patch.speed {
+            if !v.is_finite() {
+                return Err(Error::Invalid("speed must be a number".into()));
+            }
+            self.speed = v.clamp(0.5, 2.0);
+        }
+        if let Some(v) = patch.how_often {
+            self.how_often = v;
+        }
+        if let Some(v) = patch.welcomed {
+            self.welcomed = v;
+        }
+        let service = patch.service.unwrap_or(self.provider);
+        let choice = self.choice_mut(service);
+        if let Some(m) = patch.model {
+            let m = m.trim();
+            if m.is_empty() {
+                return Err(Error::Invalid("model can't be empty".into()));
+            }
+            choice.model = m.into();
+        }
+        if let Some(v) = patch.voice {
+            let v = v.trim();
+            if v.is_empty() {
+                return Err(Error::Invalid("voice can't be empty".into()));
+            }
+            if v != choice.voice {
+                choice.voice = v.into();
+                choice.voice_name.clear();
+            }
+        }
+        if let Some(n) = patch.voice_name {
+            choice.voice_name = n.trim().into();
+        }
+        Ok(Changed {
+            skill: before.provider != self.provider
+                || before.how_often != self.how_often
+                || before.choice(self.provider).model != self.choice(self.provider).model,
+            provider: before.provider != self.provider,
+        })
     }
 
     /// A missing file means defaults. A broken file is an error: overwriting it would
@@ -211,6 +292,48 @@ mod tests {
         let path = dir.path().join("settings.toml");
         std::fs::write(&path, "provider = ").unwrap();
         assert!(Settings::load(&path).is_err());
+    }
+
+    #[test]
+    fn a_patch_changes_only_what_it_names() {
+        let mut s = Settings::default();
+        let changed = s
+            .apply(Patch {
+                service: Some(ProviderId::Fish),
+                voice: Some(" abc ".into()),
+                voice_name: Some("Ada".into()),
+                speed: Some(9.0),
+                ..Patch::default()
+            })
+            .unwrap();
+        assert_eq!(s.fish.voice, "abc");
+        assert_eq!(s.fish.voice_name, "Ada");
+        assert_eq!(s.speed, 2.0);
+        assert_eq!(s.provider, ProviderId::Elevenlabs);
+        assert_eq!(changed, Changed::default(), "nothing agents hear changed");
+
+        let changed = s
+            .apply(Patch {
+                provider: Some(ProviderId::Fish),
+                ..Patch::default()
+            })
+            .unwrap();
+        assert!(changed.skill && changed.provider);
+        // A new voice id drops the old name.
+        s.apply(Patch {
+            voice: Some("xyz".into()),
+            ..Patch::default()
+        })
+        .unwrap();
+        assert_eq!(s.fish.voice_name, "");
+        assert!(
+            s.apply(Patch {
+                model: Some(" ".into()),
+                ..Patch::default()
+            })
+            .is_err()
+        );
+        assert!(serde_json::from_str::<Patch>(r#"{"volume":3}"#).is_err());
     }
 
     #[test]

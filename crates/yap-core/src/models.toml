@@ -1,0 +1,22 @@
+# What yap says about each model, and the order it lists them in. Models a service lists
+# that aren't here show up as "New from <service>", marked "Not tried with yap yet".
+
+[elevenlabs]
+eleven_v4_turbo = { name = "v4 Turbo", note = "Fast and expressive · recommended", rank = 1 }
+eleven_flash_v2_5 = { name = "Flash v2.5", note = "Fastest · plain text only", rank = 2 }
+eleven_v3_conversational = { name = "v3 Conversational", note = "Expressive, made for dialogue", rank = 3 }
+eleven_v4 = { name = "v4", note = "Most expressive · slower to start", rank = 4 }
+eleven_turbo_v2_5 = { name = "Turbo v2.5", note = "Fast, a little steadier", rank = 5 }
+eleven_multilingual_v2 = { name = "Multilingual v2", note = "Most languages · slower", rank = 6 }
+eleven_v3 = { name = "v3", note = "Expressive · slower to start", rank = 7 }
+eleven_flash_v2 = { name = "Flash v2", note = "Older · English only", rank = 8 }
+eleven_turbo_v2 = { name = "Turbo v2", note = "Older · English only", rank = 9 }
+
+[fish]
+s3-pro = { name = "S3 Pro", note = "Fastest · expressive · recommended", rank = 1 }
+s2-pro = { name = "S2 Pro", note = "Steady, many languages", rank = 2 }
+
+[openrouter]
+"elevenlabs/eleven-flash-v2.5" = { name = "ElevenLabs Flash v2.5", note = "Fast · recommended", rank = 1 }
+"fish-audio/s2-pro" = { name = "Fish Audio S2 Pro", note = "Strong in Chinese", rank = 2 }
+"google/gemini-2.5-flash-tts" = { name = "Gemini 2.5 Flash TTS", note = "Takes a style · any voice name", rank = 3 }

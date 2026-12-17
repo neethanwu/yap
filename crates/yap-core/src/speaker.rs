@@ -115,6 +115,15 @@ pub enum Replaces {
     All,
 }
 
+/// A voice to try instead of the one in settings: previews in the settings page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TryVoice {
+    pub provider: ProviderId,
+    pub choice: VoiceChoice,
+    /// The speed in settings if None.
+    pub speed: Option<f32>,
+}
+
 /// One line to say.
 #[derive(Debug, Clone, Default)]
 pub struct Line<'a> {
@@ -122,6 +131,8 @@ pub struct Line<'a> {
     pub style: Option<&'a str>,
     pub kind: Kind,
     pub replaces: Option<Replaces>,
+    /// Say it in this voice. Such a line is never announced.
+    pub try_voice: Option<TryVoice>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -307,6 +318,7 @@ struct Utterance {
     who: Who,
     kind: Kind,
     queued: Instant,
+    try_voice: Option<TryVoice>,
     /// Audio already being made for this line while an earlier one plays.
     prepared: Option<Prepared>,
 }
@@ -469,8 +481,12 @@ impl Speaker {
             return Ok(Said::SoundOff);
         }
         // Say so now rather than after the line was queued, so the caller knows.
-        if !self.inner.deps.keys.has(settings.provider)? {
-            return Err(Error::MissingKey(settings.provider));
+        let provider = line
+            .try_voice
+            .as_ref()
+            .map_or(settings.provider, |t| t.provider);
+        if !self.inner.deps.keys.has(provider)? {
+            return Err(Error::MissingKey(provider));
         }
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let mut new = Some(Utterance {
@@ -483,6 +499,7 @@ impl Speaker {
             who: who.clone(),
             kind: line.kind,
             queued: Instant::now(),
+            try_voice: line.try_voice.clone(),
             prepared: None,
         });
         let mine = |u: &Utterance| u.who.key == who.key;
@@ -796,7 +813,7 @@ impl Inner {
     /// While a line plays, start making the audio for the next one, so it follows
     /// without a gap.
     fn prepare_next(&self) {
-        let (id, text, style, announcement) = {
+        let (id, text, style, announcement, try_voice) = {
             let q = self.lock();
             let Some(next) = q.waiting.front() else {
                 return;
@@ -807,16 +824,30 @@ impl Inner {
             if next.prepared.is_some() {
                 return;
             }
-            let announcement = q.announcement(&next.who, &next.text, Some(&current.who.key));
-            (next.id, next.text.clone(), next.style.clone(), announcement)
+            let announcement = next
+                .try_voice
+                .is_none()
+                .then(|| q.announcement(&next.who, &next.text, Some(&current.who.key)))
+                .flatten();
+            (
+                next.id,
+                next.text.clone(),
+                next.style.clone(),
+                announcement,
+                next.try_voice.clone(),
+            )
         };
         // Failures (no key yet, say) surface when the line itself plays.
+        let Ok(settings) = Settings::load(&self.deps.settings_path) else {
+            return;
+        };
         let Ok(prepared) = prepare(
             &self.deps,
             &self.runtime,
             &text,
             style.as_deref(),
             announcement,
+            voice_for(&settings, try_voice.as_ref()),
         ) else {
             return;
         };
@@ -849,7 +880,11 @@ async fn worker(inner: Arc<Inner>) {
             }
             next.map(|u| {
                 let cancel = CancellationToken::new();
-                let announcement = q.announcement(&u.who, &u.text, q.last.as_deref());
+                let announcement = u
+                    .try_voice
+                    .is_none()
+                    .then(|| q.announcement(&u.who, &u.text, q.last.as_deref()))
+                    .flatten();
                 q.last = Some(u.who.key.clone());
                 q.spoke.insert(u.who.key.clone(), Instant::now());
                 q.spoke.retain(|_, t| t.elapsed() < SEVERAL_SPEAKERS);
@@ -926,11 +961,19 @@ impl Drop for AbortAll {
     }
 }
 
-fn current_voice(settings: &Settings) -> Voice {
-    Voice {
-        provider: settings.provider,
-        choice: settings.choice(settings.provider).clone(),
-        speed: settings.speed,
+/// The voice a line is said in: the one it asks to try, else the one in settings.
+fn voice_for(settings: &Settings, try_voice: Option<&TryVoice>) -> Voice {
+    match try_voice {
+        Some(t) => Voice {
+            provider: t.provider,
+            choice: t.choice.clone(),
+            speed: t.speed.unwrap_or(settings.speed),
+        },
+        None => Voice {
+            provider: settings.provider,
+            choice: settings.choice(settings.provider).clone(),
+            speed: settings.speed,
+        },
     }
 }
 
@@ -941,9 +984,8 @@ fn prepare(
     text: &str,
     style: Option<&str>,
     announcement: Option<String>,
+    voice: Voice,
 ) -> Result<Prepared> {
-    let settings = Settings::load(&deps.settings_path)?;
-    let voice = current_voice(&settings);
     let provider = voice.provider;
     let key = deps
         .keys
@@ -994,14 +1036,16 @@ async fn speak(
     let settings = Settings::load(&deps.settings_path)?;
     // Use audio made in advance only if it was made with the voice in use now, and
     // with the announcement this line needs now (the order may have changed).
+    let voice = voice_for(&settings, u.try_voice.as_ref());
     let mut prepared = match u.prepared.take() {
-        Some(p) if p.voice == current_voice(&settings) && p.announcement == announcement => p,
+        Some(p) if p.voice == voice && p.announcement == announcement => p,
         _ => prepare(
             deps,
             &inner.runtime,
             &u.text,
             u.style.as_deref(),
             announcement,
+            voice,
         )?,
     };
     // Now that this line's requests are out, get the next line going.
@@ -1805,6 +1849,34 @@ mod tests {
             texts_sent(&requests(&r).await),
             ["first", "The API build passed.", "Codex, web.", "third"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_voice_on_trial_is_used_and_never_announced() {
+        let r = rig(Hold::None, Some("k")).await;
+        let codex = Who::session("1", "Codex", None);
+        let a = queued_id(r.speaker.say(line("first"), &codex).unwrap());
+        r.speaker.wait(a).await;
+        let trial = Line {
+            text: "Hi, I'm Alice.",
+            try_voice: Some(TryVoice {
+                provider: ProviderId::Elevenlabs,
+                choice: VoiceChoice::new("eleven_flash_v2_5", "alice-id"),
+                speed: None,
+            }),
+            ..Line::default()
+        };
+        let b = queued_id(
+            r.speaker
+                .say(trial, &Who::session("settings", "yap", None))
+                .unwrap(),
+        );
+        r.speaker.wait(b).await;
+        let sent = requests(&r).await;
+        assert_eq!(texts_sent(&sent), ["first", "Hi, I'm Alice."]);
+        assert!(sent[1].url.path().contains("alice-id"));
+        let body: serde_json::Value = serde_json::from_slice(&sent[1].body).unwrap();
+        assert_eq!(body["model_id"], "eleven_flash_v2_5");
     }
 
     #[test]

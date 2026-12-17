@@ -9,7 +9,7 @@ use std::pin::Pin;
 
 use bytes::Bytes;
 use futures_util::Stream;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioFormat;
 use crate::error::{Error, Result};
@@ -64,13 +64,30 @@ pub struct AudioResponse {
     pub body: ByteStream,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Voice {
     pub id: String,
     pub name: String,
+    /// What it sounds like, e.g. "Playful, bright, warm".
     pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gender: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     /// A sample the service hosts, so previews don't spend the user's credits.
     pub preview: Option<String>,
+    /// For a library voice: who shared it. It is added to the user's voices before use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+}
+
+/// A model as the service lists it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LiveModel {
+    pub id: String,
+    pub name: String,
 }
 
 impl Services {
@@ -143,6 +160,55 @@ impl Services {
             }
             ProviderId::Fish => fish::voices(self, key.ok_or(Error::MissingKey(p))?).await,
             ProviderId::Openrouter => openrouter::voices(self, &choice.model).await,
+        }
+    }
+
+    /// Voices beyond the user's own. Without a query, only the service's own voices;
+    /// community voices appear only when the user searches for them.
+    pub async fn library(
+        &self,
+        p: ProviderId,
+        key: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<Vec<Voice>> {
+        match p {
+            ProviderId::Elevenlabs => {
+                elevenlabs::library(self, key.ok_or(Error::MissingKey(p))?, query).await
+            }
+            ProviderId::Fish => fish::library(self, key.ok_or(Error::MissingKey(p))?, query).await,
+            // OpenRouter's voices come with the model.
+            ProviderId::Openrouter => Ok(Vec::new()),
+        }
+    }
+
+    /// Make a library voice usable: add it to the user's voices if the service needs
+    /// that. Returns the id to use.
+    pub async fn adopt(&self, p: ProviderId, key: &str, voice: &Voice) -> Result<String> {
+        match (p, &voice.owner) {
+            (ProviderId::Elevenlabs, Some(owner)) => {
+                elevenlabs::add_shared(self, key, owner, &voice.id, &voice.name).await
+            }
+            _ => Ok(voice.id.clone()),
+        }
+    }
+
+    /// The models the service lists, or None when it has no list (Fish).
+    pub async fn models(&self, p: ProviderId, key: Option<&str>) -> Result<Option<Vec<LiveModel>>> {
+        match p {
+            ProviderId::Elevenlabs => elevenlabs::models(self, key.ok_or(Error::MissingKey(p))?)
+                .await
+                .map(Some),
+            ProviderId::Fish => Ok(None),
+            ProviderId::Openrouter => Ok(Some(
+                openrouter::catalog(self)
+                    .await?
+                    .into_iter()
+                    .map(|m| LiveModel {
+                        id: m.id,
+                        name: m.name,
+                    })
+                    .collect(),
+            )),
         }
     }
 
@@ -260,10 +326,7 @@ mod tests {
             elevenlabs: server.uri(),
             ..Endpoints::default()
         });
-        let choice = VoiceChoice {
-            model: "m".into(),
-            voice: "v".into(),
-        };
+        let choice = VoiceChoice::new("m", "v");
         let req = SpeechRequest {
             text: "hi",
             style: None,

@@ -1,43 +1,93 @@
 //! The local HTTP server: the API the CLI, the MCP server, the menu bar and the settings
 //! page all talk to. It only listens on 127.0.0.1 and refuses requests from other sites.
-//!
-//! M1 has speech only; settings, agents and the pages come in M3.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 
-use axum::extract::{Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures_util::{Stream, StreamExt};
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_util::sync::CancellationToken;
-use yap_core::VERSION;
-use yap_core::paths::HOST;
-use yap_core::speaker::{Kind, Line, Replaces, Said, Speaker, Who};
+use yap_core::agents;
+use yap_core::catalog::{self, Catalog, Shelf};
+use yap_core::keys::{self, KeyStore};
+use yap_core::paths::{HOST, Paths};
+use yap_core::providers::{Services, Voice};
+use yap_core::settings::{Patch, ProviderId, Settings, VoiceChoice};
+use yap_core::speaker::{Kind, Line, Replaces, Said, Speaker, TryVoice, Who};
+use yap_core::{Error, VERSION};
 
-#[derive(Clone)]
-struct App {
-    speaker: Speaker,
-    port: u16,
+/// What the server works with. The key store and services are the speaker's own.
+pub struct Context {
+    pub speaker: Speaker,
+    pub keys: Arc<dyn KeyStore>,
+    pub services: Arc<Services>,
+    pub paths: Paths,
+}
+
+/// The last word from a service on a saved key.
+#[derive(Debug, Clone, Serialize)]
+struct KeyCheck {
+    works: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
+}
+
+struct Inner {
+    ctx: Context,
+    catalog: Catalog,
+    checks: Mutex<HashMap<ProviderId, KeyCheck>>,
+    /// Settings are read, changed and written one request at a time.
+    writing: tokio::sync::Mutex<()>,
+    /// Something in the state changed: settings, keys, agents.
+    changed: broadcast::Sender<()>,
     shutdown: CancellationToken,
 }
 
-pub fn router(speaker: Speaker, port: u16, shutdown: CancellationToken) -> Router {
-    let app = App {
-        speaker,
-        port,
+#[derive(Clone)]
+struct App(Arc<Inner>);
+
+impl std::ops::Deref for App {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+pub fn router(ctx: Context, shutdown: CancellationToken) -> Router {
+    let catalog = Catalog::new(ctx.services.clone(), ctx.paths.cache());
+    let port = ctx.paths.port;
+    let app = App(Arc::new(Inner {
+        ctx,
+        catalog,
+        checks: Mutex::default(),
+        writing: tokio::sync::Mutex::new(()),
+        changed: broadcast::channel(16).0,
         shutdown,
-    };
+    }));
     Router::new()
         .route("/api/health", get(health))
         .route("/api/state", get(state))
+        .route("/api/settings", post(change_settings))
+        .route("/api/keys/{provider}", put(save_key).delete(remove_key))
+        .route("/api/keys/{provider}/check", post(check_key))
+        .route("/api/models", get(models))
+        .route("/api/voices", get(voices))
+        .route("/api/voices/use", post(use_voice))
+        .route("/api/preview", post(preview))
+        .route("/api/agents", get(list_agents))
+        .route("/api/agents/{id}", post(switch_agent))
         .route("/api/say", post(say))
         .route("/api/unsay", post(unsay))
         .route("/api/session", post(session))
@@ -47,22 +97,18 @@ pub fn router(speaker: Speaker, port: u16, shutdown: CancellationToken) -> Route
         .route("/api/keys-changed", post(keys_changed))
         .route("/api/shutdown", post(shut_down))
         .route("/api/events", get(events))
-        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .layer(middleware::from_fn_with_state(port, guard))
         .with_state(app)
 }
 
 /// Serve until `shutdown` is cancelled. Fails if the port is taken.
-pub async fn serve(
-    speaker: Speaker,
-    port: u16,
-    shutdown: CancellationToken,
-) -> std::io::Result<()> {
-    let addr: SocketAddr = format!("{HOST}:{port}")
+pub async fn serve(ctx: Context, shutdown: CancellationToken) -> std::io::Result<()> {
+    let addr: SocketAddr = format!("{HOST}:{}", ctx.paths.port)
         .parse()
         .map_err(std::io::Error::other)?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("yap {VERSION} listening on http://{addr}");
-    let app = router(speaker, port, shutdown.clone());
+    let app = router(ctx, shutdown.clone());
     axum::serve(listener, app)
         .with_graceful_shutdown(async move { shutdown.cancelled().await })
         .await
@@ -70,8 +116,8 @@ pub async fn serve(
 
 /// Only our own origin may drive the server: this blocks DNS rebinding and other sites
 /// posting to localhost.
-async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
-    match check(req.method(), req.headers(), app.port) {
+async fn guard(State(port): State<u16>, req: Request, next: Next) -> Response {
+    match check(req.method(), req.headers(), port) {
         Ok(()) => next.run(req).await,
         Err(why) => (StatusCode::FORBIDDEN, Json(json!({ "error": why }))).into_response(),
     }
@@ -102,13 +148,423 @@ fn check(method: &Method, headers: &HeaderMap, port: u16) -> Result<(), &'static
     Ok(())
 }
 
-async fn health() -> Json<serde_json::Value> {
+async fn health() -> Json<Value> {
     Json(json!({ "ok": true, "version": VERSION, "pid": std::process::id() }))
 }
 
-async fn state(State(app): State<App>) -> Json<yap_core::speaker::State> {
-    Json(app.speaker.state())
+// ---- State ----------------------------------------------------------------------------
+
+impl Inner {
+    fn settings(&self) -> Result<Settings, Error> {
+        Settings::load(&self.ctx.paths.settings())
+    }
+
+    fn agent_env(&self) -> agents::Env {
+        agents::Env::detect(&self.ctx.paths)
+    }
+
+    fn key(&self, p: ProviderId) -> Result<Option<String>, Error> {
+        self.ctx.keys.get(p)
+    }
+
+    fn notify(&self) {
+        let _ = self.changed.send(());
+    }
+
+    /// Everything the settings page and the menu bar show. Never carries a key, only
+    /// its masked form, and nothing an agent said.
+    fn state(&self) -> Value {
+        let speaker = self.ctx.speaker.state();
+        let (settings, settings_error) = match self.settings() {
+            Ok(s) => (s, None),
+            Err(e) => (Settings::default(), Some(e.to_string())),
+        };
+        let checks = self
+            .checks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut services = serde_json::Map::new();
+        for p in ProviderId::ALL {
+            let choice = settings.choice(p);
+            let key = match self.key(p) {
+                Ok(Some(k)) => json!({
+                    "saved": true,
+                    "masked": keys::masked(&k),
+                    "check": checks.get(&p),
+                }),
+                Ok(None) => json!({ "saved": false }),
+                Err(e) => json!({ "saved": false, "problem": e.to_string() }),
+            };
+            services.insert(
+                p.id().into(),
+                json!({
+                    "name": p.name(),
+                    "model": choice.model,
+                    "model_name": catalog::model_name(p, &choice.model),
+                    "voice": choice.voice,
+                    "voice_name": choice.voice_name,
+                    "key": key,
+                }),
+            );
+        }
+        json!({
+            "version": VERSION,
+            "sound": settings.sound,
+            "speaking": speaker.speaking,
+            "project": speaker.project,
+            "waiting": speaker.waiting,
+            "provider": settings.provider,
+            "speed": settings.speed,
+            "how_often": settings.how_often,
+            "welcomed": settings.welcomed,
+            "services": services,
+            "agents": agents::list(&self.agent_env()),
+            "settings_error": settings_error,
+        })
+    }
+
+    /// Change settings, and tell whoever depends on them.
+    async fn change(&self, patch: Patch) -> Result<(), Error> {
+        let _one_at_a_time = self.writing.lock().await;
+        let mut settings = self.settings()?;
+        let changed = settings.apply(patch)?;
+        settings.save(&self.ctx.paths.settings())?;
+        if changed.skill {
+            // The markup agents are told about depends on the model.
+            let env = self.agent_env();
+            let skill = yap_core::skill::skill(&settings);
+            tokio::task::spawn_blocking(move || agents::refresh_skills(&env, &skill))
+                .await
+                .map_err(|e| Error::Agent(e.to_string()))??;
+        }
+        if changed.provider {
+            self.ctx.speaker.warm();
+        }
+        self.notify();
+        Ok(())
+    }
 }
+
+async fn state(State(app): State<App>) -> Json<Value> {
+    Json(app.state())
+}
+
+async fn change_settings(State(app): State<App>, Json(patch): Json<Patch>) -> Response {
+    match app.change(patch).await {
+        Ok(()) => Json(app.state()).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+// ---- Keys -----------------------------------------------------------------------------
+
+fn provider(id: &str) -> Result<ProviderId, Response> {
+    ProviderId::parse(id).ok_or_else(|| {
+        error(
+            StatusCode::NOT_FOUND,
+            &format!("yap doesn't know a service called \"{id}\""),
+        )
+    })
+}
+
+#[derive(Deserialize)]
+struct KeyBody {
+    key: String,
+}
+
+/// Check a key with the service, and keep it only if it works.
+async fn save_key(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(b): Json<KeyBody>,
+) -> Response {
+    let p = match provider(&id) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let key = b.key.trim();
+    if key.is_empty() {
+        return error(StatusCode::BAD_REQUEST, "the key is empty");
+    }
+    if let Err(e) = app.ctx.services.check_key(p, key).await {
+        return fail(e);
+    }
+    if let Err(e) = app.ctx.keys.set(p, key) {
+        return fail(e);
+    }
+    app.checks.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        p,
+        KeyCheck {
+            works: true,
+            problem: None,
+        },
+    );
+    app.ctx.speaker.warm();
+    app.notify();
+    Json(json!({ "ok": true, "masked": keys::masked(key) })).into_response()
+}
+
+async fn remove_key(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let p = match provider(&id) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    if let Err(e) = app.ctx.keys.remove(p) {
+        return fail(e);
+    }
+    app.checks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&p);
+    app.notify();
+    Json(json!({ "ok": true })).into_response()
+}
+
+/// Ask the service whether the saved key still works.
+async fn check_key(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let p = match provider(&id) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let key = match app.key(p) {
+        Ok(Some(k)) => k,
+        Ok(None) => return fail(Error::MissingKey(p)),
+        Err(e) => return fail(e),
+    };
+    let check = match app.ctx.services.check_key(p, &key).await {
+        Ok(()) => KeyCheck {
+            works: true,
+            problem: None,
+        },
+        // Only a refusal says the key is bad; being offline says nothing about it.
+        Err(e @ Error::Service { .. }) => KeyCheck {
+            works: false,
+            problem: Some(e.to_string()),
+        },
+        Err(e) => return fail(e),
+    };
+    app.checks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(p, check.clone());
+    app.notify();
+    Json(check).into_response()
+}
+
+// ---- Lists ----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct ListQuery {
+    provider: Option<String>,
+    shelf: Option<Shelf>,
+    q: Option<String>,
+    #[serde(default)]
+    fresh: bool,
+}
+
+impl ListQuery {
+    fn provider(&self, settings: &Settings) -> Result<ProviderId, Response> {
+        match &self.provider {
+            Some(id) => provider(id),
+            None => Ok(settings.provider),
+        }
+    }
+}
+
+async fn models(State(app): State<App>, Query(q): Query<ListQuery>) -> Response {
+    let settings = match app.settings() {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let p = match q.provider(&settings) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let key = app.key(p).ok().flatten();
+    Json(app.catalog.models(p, key.as_deref(), q.fresh).await).into_response()
+}
+
+async fn voices(State(app): State<App>, Query(q): Query<ListQuery>) -> Response {
+    let settings = match app.settings() {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let p = match q.provider(&settings) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let key = app.key(p).ok().flatten();
+    let listed = app
+        .catalog
+        .voices(
+            p,
+            key.as_deref(),
+            settings.choice(p),
+            q.shelf.unwrap_or(Shelf::Mine),
+            q.q.as_deref(),
+            q.fresh,
+        )
+        .await;
+    match listed {
+        Ok(l) => Json(l).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct UseVoice {
+    provider: Option<String>,
+    voice: Voice,
+    /// Also switch to this model.
+    model: Option<String>,
+    speed: Option<f32>,
+}
+
+/// Choose a voice, and the service it belongs to. A library voice is added to the
+/// user's voices first.
+async fn use_voice(State(app): State<App>, Json(b): Json<UseVoice>) -> Response {
+    let settings = match app.settings() {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let p = match &b.provider {
+        Some(id) => match provider(id) {
+            Ok(p) => p,
+            Err(r) => return r,
+        },
+        None => settings.provider,
+    };
+    let id = match b.voice.owner {
+        Some(_) => {
+            let key = match app.key(p) {
+                Ok(Some(k)) => k,
+                Ok(None) => return fail(Error::MissingKey(p)),
+                Err(e) => return fail(e),
+            };
+            match app.ctx.services.adopt(p, &key, &b.voice).await {
+                Ok(id) => id,
+                Err(e) => return fail(e),
+            }
+        }
+        None => b.voice.id.clone(),
+    };
+    let patch = Patch {
+        provider: Some(p),
+        service: Some(p),
+        voice: Some(id),
+        voice_name: Some(b.voice.name.clone()),
+        model: b.model,
+        speed: b.speed,
+        ..Patch::default()
+    };
+    match app.change(patch).await {
+        Ok(()) => Json(app.state()).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct PreviewBody {
+    provider: Option<String>,
+    model: Option<String>,
+    voice: Option<String>,
+    /// For the default line, "Hi, I'm <name>…".
+    name: Option<String>,
+    text: Option<String>,
+    speed: Option<f32>,
+}
+
+/// Say a line in a voice, to hear it before choosing it. A new preview cuts off the last.
+async fn preview(State(app): State<App>, Json(b): Json<PreviewBody>) -> Response {
+    let settings = match app.settings() {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let p = match &b.provider {
+        Some(id) => match provider(id) {
+            Ok(p) => p,
+            Err(r) => return r,
+        },
+        None => settings.provider,
+    };
+    let current = settings.choice(p);
+    fn given(v: &Option<String>) -> Option<&str> {
+        v.as_deref().map(str::trim).filter(|v| !v.is_empty())
+    }
+    let choice = VoiceChoice::new(
+        given(&b.model).unwrap_or(&current.model),
+        given(&b.voice).unwrap_or(&current.voice),
+    );
+    let text = match (&b.text, &b.name) {
+        (Some(t), _) if !t.trim().is_empty() => t.trim().to_string(),
+        (_, Some(n)) => {
+            format!("Hi, I'm {n}. This is how I'll sound when your agents talk to you.")
+        }
+        _ => "This is how I'll sound when your agents talk to you.".to_string(),
+    };
+    let line = Line {
+        text: &text,
+        kind: Kind::Question,
+        replaces: Some(Replaces::All),
+        try_voice: Some(TryVoice {
+            provider: p,
+            choice,
+            speed: b.speed,
+        }),
+        ..Line::default()
+    };
+    match app
+        .ctx
+        .speaker
+        .say(line, &Who::session("settings", "yap", None))
+    {
+        Ok(said) => Json(said).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+// ---- Agents ---------------------------------------------------------------------------
+
+async fn list_agents(State(app): State<App>) -> Json<Value> {
+    Json(json!(agents::list(&app.agent_env())))
+}
+
+#[derive(Deserialize)]
+struct Switch {
+    on: bool,
+}
+
+/// Connect or disconnect one agent.
+async fn switch_agent(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(b): Json<Switch>,
+) -> Response {
+    let settings = match app.settings() {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let env = app.agent_env();
+    let skill = yap_core::skill::skill(&settings);
+    let done = tokio::task::spawn_blocking(move || {
+        if b.on {
+            agents::connect(&env, &id, &skill)
+        } else {
+            agents::disconnect(&env, &id)
+        }
+    })
+    .await
+    .map_err(|e| Error::Agent(e.to_string()))
+    .and_then(|r| r);
+    app.notify();
+    match done {
+        Ok(message) => Json(json!({ "ok": true, "message": message })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+// ---- Speech ---------------------------------------------------------------------------
 
 /// Who is calling. Never carries anything the agent said.
 #[derive(Deserialize)]
@@ -177,17 +633,14 @@ async fn say(State(app): State<App>, Json(b): Json<SayBody>) -> Response {
         style: b.style.as_deref(),
         kind: b.kind,
         replaces,
+        try_voice: None,
     };
-    let said = match app.speaker.say(line, &who) {
+    let said = match app.ctx.speaker.say(line, &who) {
         Ok(s) => s,
-        // Something the user can fix in settings.
-        Err(e @ (yap_core::Error::MissingKey(_) | yap_core::Error::MissingVoice(_))) => {
-            return error(StatusCode::CONFLICT, &e.to_string());
-        }
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(e) => return fail(e),
     };
     match said {
-        Said::Queued { id, .. } if b.wait => match app.speaker.wait(id).await {
+        Said::Queued { id, .. } if b.wait => match app.ctx.speaker.wait(id).await {
             Some(f) => Json(json!({ "status": "finished", "finished": f })).into_response(),
             None => error(StatusCode::SERVICE_UNAVAILABLE, "yap is shutting down"),
         },
@@ -205,17 +658,17 @@ struct UnsayBody {
 
 /// A session takes back its own lines.
 async fn unsay(State(app): State<App>, Json(b): Json<UnsayBody>) -> Response {
-    Json(app.speaker.unsay(&b.caller.who(), b.id)).into_response()
+    Json(app.ctx.speaker.unsay(&b.caller.who(), b.id)).into_response()
 }
 
 /// What one session can see of the voice. Hands over its reports.
 async fn session(State(app): State<App>, Json(c): Json<Caller>) -> Response {
-    Json(app.speaker.outlook(&c.who())).into_response()
+    Json(app.ctx.speaker.outlook(&c.who())).into_response()
 }
 
 /// The skill text for the settings in force now.
 async fn skill(State(app): State<App>) -> Response {
-    match app.speaker.settings() {
+    match app.settings() {
         Ok(s) => Json(json!({ "skill": yap_core::skill::skill(&s) })).into_response(),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
@@ -223,33 +676,39 @@ async fn skill(State(app): State<App>) -> Response {
 
 /// An agent session started or the service changed: get a connection ready.
 async fn warm(State(app): State<App>) -> Json<serde_json::Value> {
-    app.speaker.warm();
+    app.ctx.speaker.warm();
     Json(json!({ "ok": true }))
 }
 
 /// `yap key` changed a key in another process: read them again.
 async fn keys_changed(State(app): State<App>) -> Json<serde_json::Value> {
-    app.speaker.keys_changed();
+    app.ctx.speaker.keys_changed();
     Json(json!({ "ok": true }))
 }
 
 async fn stop(State(app): State<App>) -> Json<serde_json::Value> {
-    app.speaker.stop();
+    app.ctx.speaker.stop();
     Json(json!({ "ok": true }))
 }
 
 async fn shut_down(State(app): State<App>) -> Json<serde_json::Value> {
-    app.speaker.stop();
+    app.ctx.speaker.stop();
     app.shutdown.cancel();
     Json(json!({ "ok": true }))
 }
 
+/// Live updates: `state` (everything, as `/api/state` gives it) first and whenever
+/// settings, keys or agents change; `speaker` for each line queued, spoken and finished.
+/// Neither carries anything an agent said.
 async fn events(State(app): State<App>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
-    let hello = SseEvent::default()
-        .event("state")
-        .json_data(app.speaker.state())
-        .unwrap_or_default();
-    let stream = BroadcastStream::new(app.speaker.subscribe()).filter_map(|e| async move {
+    let state_event = |app: &App| {
+        SseEvent::default()
+            .event("state")
+            .json_data(app.state())
+            .unwrap_or_default()
+    };
+    let hello = state_event(&app);
+    let speaker = BroadcastStream::new(app.ctx.speaker.subscribe()).filter_map(|e| async move {
         let e = e.ok()?;
         SseEvent::default()
             .event("speaker")
@@ -257,8 +716,29 @@ async fn events(State(app): State<App>) -> Sse<impl Stream<Item = Result<SseEven
             .ok()
             .map(Ok)
     });
-    Sse::new(futures_util::stream::once(async { Ok(hello) }).chain(stream))
+    let changes = {
+        let app = app.clone();
+        BroadcastStream::new(app.changed.subscribe())
+            .map(move |_| Ok::<_, Infallible>(state_event(&app)))
+    };
+    let live = futures_util::stream::select(speaker, changes);
+    Sse::new(futures_util::stream::once(async { Ok(hello) }).chain(live))
         .keep_alive(KeepAlive::default())
+}
+
+/// An error as an answer with the right status, and words a person can act on.
+fn fail(e: Error) -> Response {
+    let status = match &e {
+        // Something the user can fix in settings.
+        Error::MissingKey(_) | Error::MissingVoice(_) => StatusCode::CONFLICT,
+        Error::Invalid(_) => StatusCode::BAD_REQUEST,
+        Error::Service {
+            status: 401 | 403, ..
+        } => StatusCode::UNPROCESSABLE_ENTITY,
+        Error::Service { .. } | Error::Network { .. } => StatusCode::BAD_GATEWAY,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    error(status, &e.to_string())
 }
 
 fn error(status: StatusCode, message: &str) -> Response {
@@ -274,19 +754,162 @@ mod tests {
     use tower::ServiceExt;
     use yap_core::audio::Discard;
     use yap_core::keys::FileKeys;
+    use yap_core::providers::Endpoints;
     use yap_core::providers::Services;
     use yap_core::speaker::Deps;
 
     const PORT: u16 = 7999;
 
     fn app(dir: &tempfile::TempDir) -> Router {
+        app_with(dir, Services::default())
+    }
+
+    fn app_with(dir: &tempfile::TempDir, services: Services) -> Router {
+        let paths = Paths {
+            home: dir.path().to_path_buf(),
+            agent_home: dir.path().join("home"),
+            port: PORT,
+        };
+        let keys: Arc<dyn KeyStore> = Arc::new(FileKeys::new(dir.path().join("keys.toml")));
+        let services = Arc::new(services);
         let speaker = Speaker::new(Deps {
-            settings_path: dir.path().join("settings.toml"),
-            keys: Arc::new(FileKeys::new(dir.path().join("keys.toml"))),
-            services: Arc::new(Services::default()),
+            settings_path: paths.settings(),
+            keys: keys.clone(),
+            services: services.clone(),
             out: Arc::new(Discard),
         });
-        router(speaker, PORT, CancellationToken::new())
+        let ctx = Context {
+            speaker,
+            keys,
+            services,
+            paths,
+        };
+        router(ctx, CancellationToken::new())
+    }
+
+    fn send(method: &str, path: &str, body: &str) -> axum::http::Request<Body> {
+        axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", "127.0.0.1:7999")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn state_shows_a_key_only_masked() {
+        let dir = tempfile::tempdir().unwrap();
+        FileKeys::new(dir.path().join("keys.toml"))
+            .set(ProviderId::Elevenlabs, "sk_secretsecretsecret4f2a")
+            .unwrap();
+        let (s, body) = call(app(&dir), get("/api/state", "127.0.0.1:7999")).await;
+        assert_eq!(s, StatusCode::OK);
+        let el = &body["services"]["elevenlabs"];
+        assert_eq!(el["key"]["masked"], "sk_••••••••••••4f2a");
+        assert_eq!(el["model_name"], "v4 Turbo");
+        assert_eq!(body["services"]["fish"]["key"]["saved"], false);
+        assert!(!body.to_string().contains("secretsecret"));
+    }
+
+    #[tokio::test]
+    async fn settings_change_and_bad_fields_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, body) = call(
+            app(&dir),
+            send(
+                "POST",
+                "/api/settings",
+                r#"{"how_often":"quiet","speed":1.1}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body["how_often"], "quiet");
+        let saved = Settings::load(&dir.path().join("settings.toml")).unwrap();
+        assert_eq!(saved.speed, 1.1);
+        let (s, _) = call(app(&dir), send("POST", "/api/settings", r#"{"volume":3}"#)).await;
+        assert!(s.is_client_error());
+        let (s, _) = call(app(&dir), send("POST", "/api/settings", r#"{"model":" "}"#)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_key_is_kept_only_if_the_service_takes_it() {
+        use wiremock::matchers::{header, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(header("xi-api-key", "good-key-0123456789"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"voices":[]})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .set_body_json(json!({"detail":{"message":"Invalid API key"}})),
+            )
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let services = || {
+            Services::new(Endpoints {
+                elevenlabs: server.uri(),
+                ..Endpoints::default()
+            })
+        };
+        let keys = FileKeys::new(dir.path().join("keys.toml"));
+
+        let (s, body) = call(
+            app_with(&dir, services()),
+            send(
+                "PUT",
+                "/api/keys/elevenlabs",
+                r#"{"key":"bad-key-0123456789"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body["error"].as_str().unwrap().contains("Invalid API key"));
+        assert_eq!(keys.get(ProviderId::Elevenlabs).unwrap(), None);
+
+        let (s, body) = call(
+            app_with(&dir, services()),
+            send(
+                "PUT",
+                "/api/keys/elevenlabs",
+                r#"{"key":" good-key-0123456789 "}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body["masked"], "••••••••••••6789");
+        assert_eq!(
+            keys.get(ProviderId::Elevenlabs).unwrap().as_deref(),
+            Some("good-key-0123456789")
+        );
+        let (s, _) = call(app(&dir), send("DELETE", "/api/keys/elevenlabs", "")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(keys.get(ProviderId::Elevenlabs).unwrap(), None);
+        let (s, _) = call(app(&dir), send("DELETE", "/api/keys/openai", "")).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn models_come_from_the_built_in_list_without_a_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, body) = call(
+            app(&dir),
+            get("/api/models?provider=fish", "127.0.0.1:7999"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body["source"], "built_in");
+        assert_eq!(body["items"][0]["id"], "s3-pro");
+        assert_eq!(
+            body["items"][0]["note"],
+            "Fastest · expressive · recommended"
+        );
     }
 
     async fn call(app: Router, req: axum::http::Request<Body>) -> (StatusCode, serde_json::Value) {

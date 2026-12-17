@@ -33,10 +33,11 @@ pub async fn serve(paths: &Paths) -> CliResult {
         }
         Err(e) => tracing::warn!("couldn't import keys from the environment: {e}"),
     }
+    let services = Arc::new(Services::default());
     let speaker = Speaker::new(Deps {
         settings_path: paths.settings(),
-        keys: key_store,
-        services: Arc::new(Services::default()),
+        keys: key_store.clone(),
+        services: services.clone(),
         out: Arc::new(Speakers::default()),
     });
     speaker.warm();
@@ -46,7 +47,13 @@ pub async fn serve(paths: &Paths) -> CliResult {
         let _ = tokio::signal::ctrl_c().await;
         on_signal.cancel();
     });
-    yap_server::serve(speaker, paths.port, shutdown)
+    let ctx = yap_server::Context {
+        speaker,
+        keys: key_store,
+        services,
+        paths: paths.clone(),
+    };
+    yap_server::serve(ctx, shutdown)
         .await
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::AddrInUse => format!(
