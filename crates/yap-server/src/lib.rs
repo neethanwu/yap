@@ -36,6 +36,21 @@ pub struct Context {
     pub keys: Arc<dyn KeyStore>,
     pub services: Arc<Services>,
     pub paths: Paths,
+    /// The menu bar app, when yap runs as one: it shows settings in its own window.
+    pub shell: Option<tokio::sync::mpsc::UnboundedSender<Show>>,
+}
+
+/// A window the menu bar app should bring up.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "page", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Show {
+    /// Settings, optionally at a place in the page: `key` or `voices`.
+    Settings {
+        #[serde(default)]
+        at: Option<String>,
+    },
+    /// The first-run checklist under the menu bar icon.
+    Welcome,
 }
 
 /// The last word from a service on a saved key.
@@ -98,6 +113,7 @@ pub fn router(ctx: Context, shutdown: CancellationToken) -> Router {
         .route("/api/warm", post(warm))
         .route("/api/keys-changed", post(keys_changed))
         .route("/api/shutdown", post(shut_down))
+        .route("/api/show", post(show))
         .route("/api/events", get(events))
         .route("/SKILL.md", get(skill_file))
         .merge(pages::routes())
@@ -113,9 +129,18 @@ pub async fn serve(ctx: Context, shutdown: CancellationToken) -> std::io::Result
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("yap {VERSION} listening on http://{addr}");
     let app = router(ctx, shutdown.clone());
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move { shutdown.cancelled().await })
-        .await
+    let stopping = shutdown.clone();
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(async move { stopping.cancelled().await });
+    // Event streams end on shutdown, but a client that never reads could hold the
+    // graceful shutdown open forever: give everything a second, then stop anyway.
+    tokio::select! {
+        r = server => r,
+        () = async {
+            shutdown.cancelled().await;
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        } => Ok(()),
+    }
 }
 
 /// Only our own origin may drive the server: this blocks DNS rebinding and other sites
@@ -152,8 +177,13 @@ fn check(method: &Method, headers: &HeaderMap, port: u16) -> Result<(), &'static
     Ok(())
 }
 
-async fn health() -> Json<Value> {
-    Json(json!({ "ok": true, "version": VERSION, "pid": std::process::id() }))
+async fn health(State(app): State<App>) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "version": VERSION,
+        "pid": std::process::id(),
+        "app": app.ctx.shell.is_some(),
+    }))
 }
 
 // ---- State ----------------------------------------------------------------------------
@@ -222,6 +252,8 @@ impl Inner {
             "speed": settings.speed,
             "how_often": settings.how_often,
             "welcomed": settings.welcomed,
+            "all_set_shown": settings.all_set_shown,
+            "login_item_added": settings.login_item_added,
             "services": services,
             "agents": agents::list(&self.agent_env()),
             "settings_error": settings_error,
@@ -703,6 +735,15 @@ async fn stop(State(app): State<App>) -> Json<serde_json::Value> {
     Json(json!({ "ok": true }))
 }
 
+/// Ask the menu bar app to show a window. 404 when yap runs without one (`yap serve`),
+/// so the caller can open the browser instead.
+async fn show(State(app): State<App>, Json(what): Json<Show>) -> Response {
+    match &app.ctx.shell {
+        Some(shell) if shell.send(what).is_ok() => Json(json!({ "ok": true })).into_response(),
+        _ => error(StatusCode::NOT_FOUND, "yap isn't running as a menu bar app"),
+    }
+}
+
 async fn shut_down(State(app): State<App>) -> Json<serde_json::Value> {
     app.ctx.speaker.stop();
     app.shutdown.cancel();
@@ -734,8 +775,11 @@ async fn events(State(app): State<App>) -> Sse<impl Stream<Item = Result<SseEven
             .map(move |_| Ok::<_, Infallible>(state_event(&app)))
     };
     let live = futures_util::stream::select(speaker, changes);
-    Sse::new(futures_util::stream::once(async { Ok(hello) }).chain(live))
-        .keep_alive(KeepAlive::default())
+    let stopping = app.shutdown.clone();
+    let stream = futures_util::stream::once(async { Ok(hello) })
+        .chain(live)
+        .take_until(async move { stopping.cancelled().await });
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 /// An error as an answer with the right status, and words a person can act on.
@@ -795,6 +839,7 @@ mod tests {
             keys,
             services,
             paths,
+            shell: None,
         };
         router(ctx, CancellationToken::new())
     }
@@ -828,6 +873,10 @@ mod tests {
 
         for path in [
             "/guide",
+            "/welcome",
+            "/assets/welcome.js",
+            "/menu",
+            "/assets/menu.js",
             "/assets/app.css",
             "/assets/settings.js",
             "/assets/guide.js",

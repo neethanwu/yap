@@ -194,8 +194,9 @@ a { color: inherit; text-decoration: none; }
 /* ---- Voice card ------------------------------------------------------------------- */
 
 .voice {
-  width: 752px;
-  flex-shrink: 0;
+  /* The voice card takes what the window gives; how often keeps its design width. */
+  flex: 1 1 0;
+  min-width: 0;
   background: var(--color-ultramarine);
   color: #fff;
   border-radius: var(--radius-xl);
@@ -346,7 +347,7 @@ a { color: inherit; text-decoration: none; }
 
 /* ---- How often --------------------------------------------------------------------- */
 
-.often { flex: 1 1 0; min-width: 0; }
+.often { flex: 0 0 368px; }
 .options { display: flex; flex-direction: column; gap: 2px; flex: 1 1 0; }
 .option {
   flex: 1 1 0;
@@ -622,6 +623,25 @@ button.box:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--color-line);
   scrollbar-color: #ffffff2e transparent;
 }
 
+/* ---- Inside the app's settings window ----------------------------------------------
+   The page runs under the window's title bar, so a dimmed page dims the title bar too.
+   A band of floor keeps the traffic lights clear of scrolled content; the scrim and
+   the panel sit above it. */
+
+html.in-app body { padding-top: 28px; }
+html.in-app body::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+  z-index: 10;
+  background: var(--color-floor);
+}
+html.in-app .panel { top: 36px; }
+html.in-app .toc { top: 52px; }
+
 /* ---- Voice panel ------------------------------------------------------------------- */
 
 .scrim {
@@ -854,7 +874,8 @@ button.box:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--color-line);
   .header { padding-inline: 24px; }
   .bento { padding: 24px 24px 0; gap: 12px; }
   .bento-row { flex-direction: column; gap: 12px; }
-  .voice { width: auto; }
+  .voice { width: auto; flex: none; }
+  .often { flex: none; }
   .columns { flex-direction: column; gap: 2px; }
   .service-body { flex-direction: column; }
   .providers { width: auto; }
@@ -1086,3 +1107,329 @@ button.box:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--color-line);
   .problem-row { flex-direction: column; gap: 8px; }
   .intro svg { display: none; }
 }
+
+/* ---- First-run checklist, inside the menu bar panel --------------------------------
+   The panel is ultramarine glass drawn by macOS; this page only lays white on it. */
+
+html.welcome-page { background: #314de9d1; }
+html.welcome-page body { background: transparent; }
+html.welcome-page, html.welcome-page body {
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+.welcome {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 16px 16px;
+  font-family: var(--font-sans);
+  color: #fff;
+}
+.welcome-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-inline: 6px;
+}
+.welcome-hero h1 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 26px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.welcome-hero p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: #ffffffc2;
+}
+/* The arcs speak once as the panel opens. */
+.welcome-mark-logo .arc { opacity: 0; animation: arc-in var(--slow) var(--ease) forwards; }
+.welcome-mark-logo .arc1 { animation-delay: 180ms; }
+.welcome-mark-logo .arc2 { animation-delay: 360ms; --to: 0.5; }
+@keyframes arc-in { to { opacity: var(--to, 1); } }
+.welcome-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.welcome-steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+  padding: 0 6px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 18px;
+  color: #ffffffc2;
+  transition: background-color var(--moderate) var(--ease), color var(--moderate) var(--ease);
+}
+.welcome-steps li.done { color: #ffffffa6; }
+.welcome-steps li.current { background: #ffffff24; color: #fff; font-weight: var(--font-weight-semibold); }
+.welcome-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  font-size: 10px;
+  line-height: 12px;
+  font-weight: 600;
+  color: #ffffffa6;
+  box-shadow: inset 0 0 0 1.5px #ffffff66;
+}
+.welcome-steps li.done .welcome-mark { background: #fff; color: var(--color-ultramarine); box-shadow: none; }
+.welcome-steps li.current .welcome-mark { color: #fff; box-shadow: inset 0 0 0 1.5px #fff; }
+.welcome-actions { display: flex; gap: 6px; }
+.welcome-actions a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 18px;
+  text-decoration: none;
+  cursor: default;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.welcome-open { flex: 1; background: #fff; color: var(--color-ultramarine); font-weight: 600; }
+.welcome-open:hover { background: #ffffffe6; }
+.welcome-later { padding: 0 14px; color: #ffffffc2; }
+.welcome-later:hover { background: #ffffff1f; color: #fff; }
+
+/* ---- The menu, inside the menu bar panel ---------------------------------------------
+   macOS draws the glass; this page lays the rows on it. Rows are 36 high, details and
+   chevrons share one right edge, and every choice keeps the panel open. */
+
+html.menu-page body { background: transparent; }
+html.menu-page, html.menu-page body {
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+.bar {
+  --ink: #0e1015;
+  --ink-2: #62666e;
+  --ink-3: #9b9fa6;
+  --hover: #0e10150d;
+  --line: #0e101512;
+  --card: #0e10150a;
+  --accent: var(--color-ultramarine);
+  --accent-soft: #314de914;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--ink);
+}
+@media (prefers-color-scheme: dark) {
+  .bar {
+    --ink: #f3f4f7;
+    --ink-2: #a9adb5;
+    --ink-3: #757a83;
+    --hover: #ffffff14;
+    --line: #ffffff17;
+    --card: #ffffff0f;
+    --accent: #6f86ff;
+    --accent-soft: #6f86ff26;
+  }
+}
+.bar button {
+  all: unset;
+  box-sizing: border-box;
+  cursor: default;
+}
+.bar small { display: block; font-size: 12px; line-height: 16px; color: var(--ink-2); }
+.bar b { font-weight: 600; }
+.bar hr { border: 0; height: 1px; background: var(--line); margin: 6px 10px; }
+.bar .rows { display: flex; flex-direction: column; gap: 2px; }
+
+/* Status card: the mark, what yap is doing, and the Sound switch (or Stop). */
+.bar .status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  margin-bottom: 6px;
+  border-radius: 14px;
+  background: var(--card);
+  transition: background-color var(--moderate) var(--ease);
+}
+.bar .status .what { flex: 1; min-width: 0; }
+.bar .status .what b { display: block; font-size: 15px; line-height: 20px; }
+.bar .status small, .bar .choice small, .bar .note small {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.bar .badge {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--color-ultramarine);
+  transition: opacity var(--moderate) var(--ease);
+}
+.bar .mark path { fill: #fff; }
+.bar .mark .arc1 { opacity: 0.4; }
+.bar .mark .arc2 { opacity: 0.2; }
+.bar .status.silent .badge { opacity: 0.45; }
+.bar .status.trouble .badge { background: #c2410c; }
+.bar .status.speaking { background: var(--color-ultramarine); color: #fff; }
+.bar .status.speaking small { color: #ffffffc2; }
+.bar .status.speaking .badge { background: #fff; }
+.bar .status.speaking .mark path { fill: var(--color-ultramarine); }
+.bar .mark.speaking .arc1 { animation: speak1 1.2s var(--ease) infinite; }
+.bar .mark.speaking .arc2 { animation: speak2 1.2s var(--ease) infinite; }
+@keyframes speak1 { 0%, 15% { opacity: 0.2; } 35%, 100% { opacity: 1; } }
+@keyframes speak2 { 0%, 40% { opacity: 0.15; } 60%, 100% { opacity: 0.55; } }
+
+.bar .toggle {
+  flex: none;
+  position: relative;
+  width: 34px;
+  height: 20px;
+  border-radius: var(--radius-full);
+  background: #0e101529;
+  transition: background-color var(--moderate) var(--ease);
+}
+@media (prefers-color-scheme: dark) { .bar .toggle { background: #ffffff29; } }
+.bar .toggle i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-full);
+  background: #fff;
+  box-shadow: 0 1px 2px #0e101533;
+  transition: transform var(--moderate) var(--ease);
+}
+.bar .toggle[aria-checked="true"] { background: var(--color-ultramarine); }
+.bar .toggle[aria-checked="true"] i { transform: translateX(14px); }
+
+.bar .stop {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: #ffffff2e;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  transition: background-color var(--fast) var(--ease);
+}
+.bar .stop:hover { background: #ffffff47; }
+.bar .stop i { width: 8px; height: 8px; border-radius: 2px; background: #fff; }
+
+/* Rows: icon, label, detail, chevron. One right edge for details, keys and chevrons. */
+.bar .row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  transition: background-color var(--fast) var(--ease);
+}
+.bar .row:hover, .bar .choice:hover, .bar .back-button:hover { background: var(--hover); }
+.bar .row .icon { flex: none; fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.bar .row .label { flex: 1; min-width: 0; }
+.bar .row .aside {
+  max-width: 130px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+}
+.bar .row kbd { font: inherit; font-size: 12px; line-height: 16px; color: var(--ink-3); }
+.bar .chev { flex: none; fill: none; stroke: var(--ink-3); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+/* One level down: a back button, then choices. */
+.bar .back { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 6px; margin-bottom: 4px; }
+.bar .back b { font-size: 14px; }
+.bar .back-button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: var(--card);
+  transition: background-color var(--fast) var(--ease);
+}
+.bar .back-button svg { fill: none; stroke: var(--ink); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.bar .choices { max-height: 420px; overflow-y: auto; }
+.bar .choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  transition: background-color var(--fast) var(--ease);
+}
+.bar .choice .what { flex: 1; min-width: 0; }
+.bar .choice .title { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar .choice.on { background: var(--accent-soft); }
+.bar .choice.on .title { font-weight: 550; }
+.bar .choice.dim .title, .bar .choice.dim small { color: var(--ink-3); }
+.bar .tick {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  background: var(--color-ultramarine);
+}
+.bar .tick svg { fill: none; stroke: #fff; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.bar .pill {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 550;
+}
+.bar .empty { margin: 0; padding: 8px 10px 10px; font-size: 12px; line-height: 16px; color: var(--ink-2); }
+
+/* Once, right after setup. */
+.bar .note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 10px 10px 12px;
+  margin-bottom: 6px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+}
+.bar .note span { flex: 1; min-width: 0; }
+.bar .note b { display: block; color: var(--accent); }
+.bar .note small { white-space: normal; }
+.bar .note .x { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; }
+.bar .note .x:hover { background: var(--hover); }
+.bar .note .x svg { fill: none; stroke: var(--ink-2); stroke-width: 1.5; stroke-linecap: round; }
+/* A floor under the rows, so they read the same over a white page or a dark one. */
+html.menu-page { background: #ffffff8c; }
+@media (prefers-color-scheme: dark) { html.menu-page { background: #1b1d22b8; } }

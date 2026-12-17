@@ -1,0 +1,270 @@
+// The menu under the menu bar icon. The app shows this page in its own glass panel and
+// listens for a few messages: size, close, settings, quit. Everything else is the API.
+
+const root = document.getElementById("menu");
+const BALL = "M37.3 32.0C37.3 23.1 30.1 16.0 21.3 16.0C12.5 16.0 5.3 23.1 5.3 32.0C5.3 40.8 12.5 48.0 21.3 48.0C30.1 48.0 37.3 40.8 37.3 32.0ZM28.0 29.1C28.7 28.2 29.9 27.9 31.0 28.3C32.0 28.7 32.7 29.8 32.7 30.9C32.6 35.1 30.3 39.0 26.6 41.1C22.9 43.3 18.4 43.3 14.7 41.3C13.7 40.8 13.1 39.7 13.3 38.5C13.5 37.4 14.3 36.5 15.4 36.3C20.3 35.4 24.7 32.8 28.0 29.1Z";
+const ARC1 = "M44.4 45.5C49.3 37.1 49.3 26.8 44.4 18.4C43.6 17.0 41.7 16.5 40.3 17.4C38.8 18.2 38.3 20.0 39.2 21.5C43.0 27.9 43.0 36.0 39.2 42.4C38.3 43.9 38.8 45.7 40.3 46.6C41.7 47.4 43.6 46.9 44.4 45.5Z";
+const ARC2 = "M56.5 45.0C59.6 36.6 59.6 27.3 56.5 18.9C55.9 17.3 54.2 16.5 52.6 17.1C51.1 17.7 50.3 19.4 50.8 21.0C53.5 28.1 53.5 35.8 50.8 42.9C50.3 44.5 51.1 46.2 52.6 46.8C54.2 47.4 55.9 46.6 56.5 45.0Z";
+
+const ICONS = {
+  service: '<path d="M2 6.5v3M5 4v8M8 2v12M11 4.5v7M14 6.5v3"/>',
+  voice: '<rect x="5.5" y="1.75" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/>',
+  model: '<path d="M8 1.75l5.5 3.1v6.3L8 14.25l-5.5-3.1v-6.3z"/><path d="M2.5 4.85L8 8l5.5-3.15M8 8v6.25"/>',
+  often: '<circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V8l2.5 1.5"/>',
+};
+const CHEVRON = '<svg class="chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6L4.5 9.5"/></svg>';
+const BACK = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5L4 6L7.5 9.5"/></svg>';
+const CHECK = '<svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>';
+const CLOSE = '<svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>';
+
+const SERVICES = [
+  ["elevenlabs", "ElevenLabs", "Most natural"],
+  ["fish", "Fish Audio", "Strong in Chinese"],
+  ["openrouter", "OpenRouter", "One key, many models"],
+];
+const OFTEN = [
+  ["chatty", "Chatty", "Thinks out loud"],
+  ["balanced", "Balanced", "Speaks when it's worth hearing"],
+  ["quiet", "Quiet", "Mostly when it needs you"],
+];
+
+let s = null; // the server's state
+const ui = {
+  view: "main",
+  speaking: null, project: null, waiting: 0,
+  failed: null,
+  voices: [], models: [], listsFor: null,
+  updates: null,
+};
+
+function tell(message) {
+  window.webkit?.messageHandlers?.yap?.postMessage(JSON.stringify(message));
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? {} : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return res.json().catch(() => ({}));
+}
+
+const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const provider = () => s?.provider || "elevenlabs";
+const service = () => s?.services?.[provider()] || {};
+const keyed = (p) => !!s?.services?.[p]?.key?.saved;
+const agentsOn = () => (s?.agents || []).filter((a) => a.installed && a.connected).length;
+const setUp = () => keyed(provider()) && agentsOn() > 0;
+
+function voiceName() {
+  const id = service().voice;
+  return ui.voices.find((v) => v.id === id)?.name || service().voice_name || "";
+}
+
+async function fetchLists(force) {
+  const p = provider();
+  if (!force && ui.listsFor === p) return;
+  ui.listsFor = p;
+  ui.voices = []; ui.models = [];
+  const [v, m] = await Promise.all([
+    api("GET", `/api/voices?provider=${p}&shelf=mine`),
+    api("GET", `/api/models?provider=${p}`),
+  ]);
+  if (ui.listsFor !== p) return;
+  ui.voices = v.items || [];
+  ui.models = m.items || [];
+  render();
+}
+
+// ---- Views ----------------------------------------------------------------------------
+
+function mark(speaking) {
+  return `<svg class="mark${speaking ? " speaking" : ""}" width="22" height="18" viewBox="4 10 56 44" aria-hidden="true">
+    <path class="ball" d="${BALL}"/><path class="arc1" d="${ARC1}"/><path class="arc2" d="${ARC2}"/></svg>`;
+}
+
+function status() {
+  if (ui.speaking) {
+    const more = ui.waiting ? ` · ${ui.waiting} more waiting` : "";
+    return `<section class="status speaking">
+      <span class="badge">${mark(true)}</span>
+      <span class="what"><b>${esc(ui.speaking)}</b><small>${esc(ui.project || "Speaking")}${more}</small></span>
+      <button class="stop" data-do="stop"><i></i>Stop</button>
+    </section>`;
+  }
+  const sound = s?.sound !== false;
+  let title = "Ready", sub = `${agentsOn()} agent${agentsOn() === 1 ? "" : "s"} can speak`, trouble = false;
+  if (!sound) { title = "Sound off"; sub = "Agents stay quiet until it's back on"; }
+  else if (s?.settings_error) { title = "Settings need a look"; sub = "Open settings to fix them"; trouble = true; }
+  else if (service().key?.check?.works === false) { title = "Key doesn't work"; sub = `${name(provider())} turned it down`; trouble = true; }
+  else if (ui.failed) { title = "Last line didn't play"; sub = ui.failed; trouble = true; }
+  else if (!keyed(provider())) { title = "No key yet"; sub = `Add a ${name(provider())} key to start`; }
+  else if (!agentsOn()) { title = "No agents on"; sub = "Turn one on in settings"; }
+  return `<section class="status${sound ? "" : " silent"}${trouble ? " trouble" : ""}">
+    <span class="badge">${mark(false)}</span>
+    <span class="what"><b>${esc(title)}</b><small>${esc(sub)}</small></span>
+    <button class="toggle" role="switch" aria-checked="${sound}" aria-label="Sound" title="Sound" data-do="sound"><i></i></button>
+  </section>`;
+}
+
+function name(p) {
+  return SERVICES.find(([id]) => id === p)?.[1] || p;
+}
+
+function row(icon, label, detail, to) {
+  return `<button class="row" data-go="${to}">
+    <svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">${ICONS[icon]}</svg>
+    <span class="label">${label}</span><span class="aside">${esc(detail)}</span>${CHEVRON}</button>`;
+}
+
+function main() {
+  const often = OFTEN.find(([id]) => id === s?.how_often)?.[1] || "Balanced";
+  const allSet = setUp() && !s?.all_set_shown && !ui.speaking
+    ? `<section class="note"><span><b>You're all set</b><small>Your agents will speak up when something is worth hearing.</small></span>
+        <button class="x" data-do="all-set" aria-label="Dismiss">${CLOSE}</button></section>`
+    : "";
+  const updates = ui.updates ? `<span class="aside">${esc(ui.updates)}</span>` : "";
+  return `${allSet}${status()}
+    <nav class="rows">
+      ${row("service", "Speech service", name(provider()), "service")}
+      ${row("voice", "Voice", voiceName() || "Pick one", "voice")}
+      ${row("model", "Model", service().model_name || "", "model")}
+      ${row("often", "How often", often, "often")}
+    </nav>
+    <hr>
+    <nav class="rows">
+      <button class="row plain" data-do="settings"><span class="label">Open settings…</span><kbd>⌘ ,</kbd></button>
+      <button class="row plain" data-do="updates"><span class="label">Check for updates</span>${updates || `<kbd>${esc(s?.version || "")}</kbd>`}</button>
+      <button class="row plain" data-do="quit"><span class="label">Quit yap</span><kbd>⌘ Q</kbd></button>
+    </nav>`;
+}
+
+function sub(title, options, empty = "") {
+  return `<header class="back"><button class="back-button" data-go="main" aria-label="Back">${BACK}</button><b>${title}</b></header>
+    <nav class="rows choices">${options.join("") || empty}</nav>`;
+}
+
+function option({ on, title, note, dim, action, extra = "" }) {
+  return `<button class="choice${on ? " on" : ""}${dim ? " dim" : ""}" ${action}>
+    <span class="what"><span class="title">${esc(title)}</span>${note ? `<small>${esc(note)}</small>` : ""}</span>
+    ${on ? `<span class="tick">${CHECK}</span>` : extra}</button>`;
+}
+
+function services() {
+  return sub("Speech service", SERVICES.map(([id, title, note]) => keyed(id)
+    ? option({ on: id === provider(), title, note, action: `data-do="provider" data-id="${id}"` })
+    : option({ title, note, dim: true, action: `data-do="add-key" data-id="${id}"`, extra: '<span class="pill">Add a key</span>' })));
+}
+
+function voices() {
+  const id = service().voice;
+  const list = ui.voices.slice(0, 30).map((v, i) => option({
+    on: v.id === id, title: v.name, note: [v.gender, v.accent].filter(Boolean).join(" · "), action: `data-do="voice" data-i="${i}"`,
+  }));
+  return sub("Voice", list, `<p class="empty">No saved voices yet. Voices you save in settings show up here.</p>`) +
+    `<hr><nav class="rows"><button class="row plain" data-do="all-voices"><span class="label">All voices…</span>${CHEVRON}</button></nav>`;
+}
+
+function models() {
+  const id = service().model;
+  return sub("Model", ui.models.slice(0, 30).map((m, i) => option({
+    on: m.id === id, title: m.name,
+    note: m.new ? "Not tried with yap yet" : (m.note || "").split(" · ")[0],
+    action: `data-do="model" data-i="${i}"`,
+  })), `<p class="empty">Loading models…</p>`);
+}
+
+function often() {
+  return sub("How often", OFTEN.map(([id, title, note]) => option({
+    on: id === (s?.how_often || "balanced"), title, note, action: `data-do="often" data-id="${id}"`,
+  })));
+}
+
+const VIEWS = { main, service: services, voice: voices, model: models, often };
+
+function render() {
+  if (!s) return;
+  root.innerHTML = (VIEWS[ui.view] || main)();
+  root.dataset.view = ui.view;
+  const h = Math.ceil(root.getBoundingClientRect().height);
+  tell({ size: h });
+}
+
+// ---- Actions --------------------------------------------------------------------------
+
+const ACTIONS = {
+  stop: () => api("POST", "/api/stop", {}),
+  sound: () => { s.sound = s.sound === false; render(); api("POST", "/api/settings", { sound: s.sound }); },
+  "all-set": () => { s.all_set_shown = true; render(); api("POST", "/api/settings", { all_set_shown: true }); },
+  settings: () => tell({ settings: "" }),
+  "all-voices": () => tell({ settings: "voices" }),
+  "add-key": (el) => tell({ settings: `key-${el.dataset.id}` }),
+  quit: () => tell({ quit: true }),
+  updates: () => {
+    ui.updates = `Up to date · ${s.version || ""}`;
+    render();
+    setTimeout(() => { ui.updates = null; render(); }, 4000);
+  },
+  // Choices stay in the panel: the tick moves, nothing closes.
+  provider: (el) => { s.provider = el.dataset.id; render(); api("POST", "/api/settings", { provider: el.dataset.id }); },
+  voice: (el) => {
+    const v = ui.voices[+el.dataset.i];
+    if (!v) return;
+    service().voice = v.id; service().voice_name = v.name; render();
+    api("POST", "/api/voices/use", { voice: v });
+  },
+  model: (el) => {
+    const m = ui.models[+el.dataset.i];
+    if (!m) return;
+    service().model = m.id; service().model_name = m.name; render();
+    api("POST", "/api/settings", { model: m.id });
+  },
+  often: (el) => { s.how_often = el.dataset.id; render(); api("POST", "/api/settings", { how_often: el.dataset.id }); },
+};
+
+root.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-go], [data-do]");
+  if (!el) return;
+  if (el.dataset.go) { ui.view = el.dataset.go; render(); return; }
+  ACTIONS[el.dataset.do]?.(el);
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (ui.view !== "main") { ui.view = "main"; render(); } else tell({ close: true });
+  } else if (e.metaKey && e.key === ",") { e.preventDefault(); tell({ settings: "" }); }
+  else if (e.metaKey && e.key === "q") { e.preventDefault(); tell({ quit: true }); }
+  else if (e.metaKey && e.key === "w") { e.preventDefault(); tell({ close: true }); }
+});
+
+// The app calls this each time the panel opens.
+window.yapShown = () => { ui.view = "main"; ui.updates = null; render(); };
+
+function onSpeaker(e) {
+  if (e.event === "speaking") {
+    ui.speaking = e.agent; ui.project = e.project; ui.waiting = e.waiting || 0; ui.failed = null;
+  } else if (e.event === "queued") ui.waiting = e.waiting || 0;
+  else if (e.event === "idle") { ui.speaking = null; ui.project = null; ui.waiting = 0; }
+  else if (e.event === "finished" && e.outcome?.kind === "failed") ui.failed = gist(e.outcome.message);
+  render();
+}
+
+/** "ElevenLabs said 401: …" → "ElevenLabs said 401". */
+function gist(message = "") {
+  const first = message.split(/[:\n]/)[0].trim();
+  return first.length > 40 ? `${first.slice(0, 39)}…` : first;
+}
+
+function connect() {
+  const events = new EventSource("/api/events");
+  events.addEventListener("state", (m) => {
+    s = JSON.parse(m.data);
+    ui.speaking = s.speaking || null; ui.project = s.project || null; ui.waiting = s.waiting || 0;
+    fetchLists(false);
+    render();
+  });
+  events.addEventListener("speaker", (m) => onSpeaker(JSON.parse(m.data)));
+  events.onerror = () => { events.close(); setTimeout(connect, 2000); };
+}
+connect();

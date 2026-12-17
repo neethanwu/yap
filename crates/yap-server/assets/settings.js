@@ -228,10 +228,26 @@ async function loadModels(p, fresh = false) {
   renderDetail();
 }
 
+// The skill is hard-wrapped for terminals. Here the column decides: join each wrapped
+// line back onto its paragraph or list item, and let the browser wrap.
+function unwrap(text) {
+  const out = [];
+  for (const line of text.split("\n")) {
+    const prev = out[out.length - 1];
+    const starts = /^\s*$|^#|^\s*[-*] |^\s*\d+\. |^```/.test(line);
+    if (prev && prev.trim() && !prev.startsWith("#") && !starts) {
+      out[out.length - 1] = `${prev} ${line.trim()}`;
+    } else {
+      out.push(line);
+    }
+  }
+  return out.join("\n");
+}
+
 async function loadSkill() {
   try {
     ui.skill = (await api("GET", "/api/skill")).skill;
-    $("skill").textContent = ui.skill;
+    $("skill").textContent = unwrap(ui.skill);
   } catch {}
 }
 
@@ -1037,7 +1053,29 @@ function onState(next) {
     loadSkill();
   }
   renderAll();
+  if (first) goTo(location.hash);
 }
+
+// The menu bar opens settings at a place: #key (the key field of the service in use),
+// #key-fish (another service's), or #voices (the voice panel).
+function goTo(hash) {
+  if (!state) return;
+  if (hash === "#voices") {
+    if (!panel.open) openPanel();
+  } else if (hash === "#key" || hash.startsWith("#key-")) {
+    if (panel.open) closePanel();
+    const p = hash.slice(5);
+    ui.viewing = PROVIDERS[p] ? p : provider();
+    if (hasKey(ui.viewing)) ui.editingKey = true;
+    renderAll();
+    requestAnimationFrame(() => {
+      $("detail").scrollIntoView({ block: "center" });
+      ui.keyInput?.focus({ preventScroll: true });
+    });
+  }
+  if (hash) history.replaceState(null, "", location.pathname);
+}
+addEventListener("hashchange", () => goTo(location.hash));
 
 function onSpeaker(e) {
   switch (e.event) {

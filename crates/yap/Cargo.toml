@@ -15,6 +15,7 @@ path = "src/main.rs"
 yap-core.workspace = true
 yap-server.workspace = true
 yap-mcp.workspace = true
+yap-mac.workspace = true
 clap.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 rpassword = "7"

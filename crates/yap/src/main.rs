@@ -102,6 +102,9 @@ enum Command {
     /// Run the yap server in the foreground.
     #[command(hide = true)]
     Serve,
+    /// Run the menu bar app (what opening yap.app does).
+    #[command(hide = true)]
+    App,
 }
 
 #[derive(Subcommand)]
@@ -114,10 +117,20 @@ enum KeyAction {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let command = cli.command.unwrap_or(Command::Open);
+    // Opened from Finder, Login Items or `open`: no arguments, no terminal, inside yap.app.
+    let launched =
+        cli.command.is_none() && !std::io::stdin().is_terminal() && daemon::app_bundle().is_some();
+    let command = match cli.command {
+        Some(c) => c,
+        None if launched => Command::App,
+        None => Command::Open,
+    };
     if cli.version || matches!(command, Command::Version) {
         out!("{VERSION}");
         return ExitCode::SUCCESS;
+    }
+    if matches!(command, Command::App) {
+        return run_app(Paths::from_env());
     }
     init_logging(matches!(command, Command::Serve));
     let runtime = tokio::runtime::Runtime::new().expect("a Tokio runtime");
@@ -127,6 +140,71 @@ fn main() -> ExitCode {
             eprintln!("yap: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The menu bar app: the server on a Tokio runtime, AppKit on this (the main) thread.
+fn run_app(paths: Paths) -> ExitCode {
+    log_to_file(&paths);
+    let runtime = tokio::runtime::Runtime::new().expect("a Tokio runtime");
+    let (shell, mut shows) = tokio::sync::mpsc::unbounded_channel::<yap_server::Show>();
+    let (to_menu, menu_shows) = tokio::sync::mpsc::unbounded_channel::<yap_mac::Show>();
+    runtime.spawn(async move {
+        while let Some(show) = shows.recv().await {
+            let _ = to_menu.send(match show {
+                yap_server::Show::Settings { at } => yap_mac::Show::Settings(at),
+                yap_server::Show::Welcome => yap_mac::Show::Welcome,
+            });
+        }
+    });
+    let server_paths = paths.clone();
+    runtime.spawn(async move {
+        // The newest yap to start wins: a server already running (the CLI's, or an older
+        // app's) steps aside.
+        Client::new(&server_paths).shut_down().await;
+        if let Err(e) = daemon::serve(&server_paths, Some(shell)).await {
+            tracing::error!("{e}");
+        }
+        // Asked to shut down, or couldn't start: the menu goes with the server.
+        yap_mac::quit();
+    });
+    let installed = daemon::app_bundle().is_some_and(|b| {
+        let home_apps =
+            std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("Applications"));
+        b.parent() == Some(std::path::Path::new("/Applications"))
+            || home_apps.is_some_and(|h| b.parent() == Some(h.as_path()))
+    });
+    yap_mac::run(
+        yap_mac::Options {
+            base_url: paths.base_url(),
+            runtime: runtime.handle().clone(),
+            login_item: installed,
+        },
+        menu_shows,
+    );
+    ExitCode::SUCCESS
+}
+
+/// The app has no terminal: it logs to `~/.yap/yap.log`, keeping one old log.
+fn log_to_file(paths: &Paths) {
+    use tracing_subscriber::EnvFilter;
+    let _ = std::fs::create_dir_all(&paths.home);
+    let log_path = paths.log();
+    if std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 1_000_000) {
+        let _ = std::fs::rename(&log_path, log_path.with_extension("log.1"));
+    }
+    let filter = EnvFilter::try_from_env("YAP_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_target(false);
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        Ok(file) => builder.with_writer(std::sync::Mutex::new(file)).init(),
+        Err(_) => builder.with_writer(std::io::stderr).init(),
     }
 }
 
@@ -144,7 +222,8 @@ fn init_logging(serving: bool) {
 
 async fn run(command: Command, paths: Paths) -> CliResult {
     match command {
-        Command::Serve => daemon::serve(&paths).await,
+        Command::Serve => daemon::serve(&paths, None).await,
+        Command::App => unreachable!("runs on the main thread"),
         Command::Say {
             text,
             style,
@@ -197,9 +276,19 @@ async fn run(command: Command, paths: Paths) -> CliResult {
     }
 }
 
-/// Start yap if it isn't running, then show its settings in the browser.
+/// Start yap if it isn't running, then show its settings: in the app's own window when
+/// the menu bar app runs, otherwise in the browser.
 async fn open_settings(paths: &Paths) -> CliResult {
-    Client::new(paths).ensure(paths).await?;
+    let client = Client::new(paths);
+    client.ensure(paths).await?;
+    if client.health().await.is_some_and(|h| h.app)
+        && client
+            .post("/api/show", &json!({ "page": "settings" }))
+            .await
+            .is_ok()
+    {
+        return Ok(());
+    }
     let url = format!("http://{}:{}/", yap_core::paths::HOST, paths.port);
     let opened = std::process::Command::new("open")
         .arg(&url)

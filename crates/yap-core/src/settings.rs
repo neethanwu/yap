@@ -97,6 +97,8 @@ pub struct Patch {
     pub speed: Option<f32>,
     pub how_often: Option<HowOften>,
     pub welcomed: Option<bool>,
+    pub all_set_shown: Option<bool>,
+    pub login_item_added: Option<bool>,
     /// The service `model` and `voice` belong to; the one in use if left out.
     pub service: Option<ProviderId>,
     pub model: Option<String>,
@@ -125,6 +127,10 @@ pub struct Settings {
     pub how_often: HowOften,
     /// The first-run menu has been shown.
     pub welcomed: bool,
+    /// The menu has said "You're all set" once, after setup.
+    pub all_set_shown: bool,
+    /// yap added itself to Login Items once. If the user removes it, it stays removed.
+    pub login_item_added: bool,
     pub elevenlabs: VoiceChoice,
     pub fish: VoiceChoice,
     pub openrouter: VoiceChoice,
@@ -138,6 +144,8 @@ impl Default for Settings {
             speed: 1.0,
             how_often: HowOften::Balanced,
             welcomed: false,
+            all_set_shown: false,
+            login_item_added: false,
             // Sarah, one of ElevenLabs' default voices, available on every account.
             elevenlabs: VoiceChoice::new("eleven_v4_turbo", "EXAVITQu4vr4xnSDxMaL"),
             fish: VoiceChoice::new("s3-pro", ""),
@@ -184,6 +192,12 @@ impl Settings {
         }
         if let Some(v) = patch.welcomed {
             self.welcomed = v;
+        }
+        if let Some(v) = patch.all_set_shown {
+            self.all_set_shown = v;
+        }
+        if let Some(v) = patch.login_item_added {
+            self.login_item_added = v;
         }
         let service = patch.service.unwrap_or(self.provider);
         let choice = self.choice_mut(service);

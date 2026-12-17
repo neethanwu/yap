@@ -1,7 +1,8 @@
 //! Running the yap server, and reaching it from the CLI.
 //!
-//! In M4 the menu bar app owns the server. Until then `yap serve` runs it, and any
-//! command that needs it starts it in the background.
+//! yap.app runs the server alongside its menu bar. Without the app (a development build,
+//! or `yap serve`) the server runs headless, and any command that needs it starts it in
+//! the background.
 
 use std::fs::OpenOptions;
 use std::process::{Command, Stdio};
@@ -20,8 +21,12 @@ use yap_core::speaker::{Deps, Speaker};
 
 pub type CliResult<T = ()> = Result<T, String>;
 
-/// Run the server in this process until Ctrl-C or `/api/shutdown`.
-pub async fn serve(paths: &Paths) -> CliResult {
+/// Run the server in this process until Ctrl-C or `/api/shutdown`. `shell` is the menu
+/// bar app's window channel, when there is one.
+pub async fn serve(
+    paths: &Paths,
+    shell: Option<tokio::sync::mpsc::UnboundedSender<yap_server::Show>>,
+) -> CliResult {
     std::fs::create_dir_all(&paths.home).map_err(|e| e.to_string())?;
     // Remember keys once read: the keychain is asked once, not once per line.
     let key_store: Arc<dyn keys::KeyStore> = Arc::new(keys::Remembered::new(keys::open(paths)));
@@ -52,6 +57,7 @@ pub async fn serve(paths: &Paths) -> CliResult {
         keys: key_store,
         services,
         paths: paths.clone(),
+        shell,
     };
     yap_server::serve(ctx, shutdown)
         .await
@@ -68,6 +74,9 @@ pub async fn serve(paths: &Paths) -> CliResult {
 pub struct Health {
     pub version: String,
     pub pid: u32,
+    /// Running as the menu bar app, which can show settings in its own window.
+    #[serde(default)]
+    pub app: bool,
 }
 
 pub struct Client {
@@ -107,13 +116,7 @@ impl Client {
             }
             Some(h) => {
                 // An older build is still running (after an update, or while developing).
-                let _ = self.post("/api/shutdown", &serde_json::json!({})).await;
-                for _ in 0..30 {
-                    if self.health().await.is_none() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
+                self.shut_down().await;
                 tracing::debug!("replaced yap {} (pid {})", h.version, h.pid);
             }
             None => {}
@@ -126,6 +129,23 @@ impl Client {
             }
         }
         Err(format!("yap didn't start; see {}", paths.log().display()))
+    }
+
+    /// Ask whatever server is running to stop, and wait until it has.
+    pub async fn shut_down(&self) {
+        if self
+            .post("/api/shutdown", &serde_json::json!({}))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        for _ in 0..30 {
+            if self.health().await.is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     pub async fn get(&self, path: &str) -> CliResult<Value> {
@@ -174,8 +194,33 @@ async fn read(res: reqwest::Response) -> CliResult<Value> {
     }
 }
 
-/// Start `yap serve` detached from this terminal, logging to `~/.yap/yap.log`.
+/// The yap.app this binary sits in, if it does.
+pub fn app_bundle() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    let is_bundle = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app";
+    is_bundle.then(|| bundle.to_path_buf())
+}
+
+/// Start yap in the background: the app when this binary is part of one, otherwise
+/// `yap serve` detached from this terminal, logging to `~/.yap/yap.log`.
 fn spawn_server(paths: &Paths) -> CliResult {
+    // A test setup (its own home or port) never borrows the real app.
+    let isolated = std::env::var_os("YAP_HOME").is_some() || std::env::var_os("YAP_PORT").is_some();
+    if let (Some(bundle), false) = (app_bundle(), isolated) {
+        let opened = Command::new("open")
+            .arg("-g")
+            .arg(&bundle)
+            .status()
+            .is_ok_and(|s| s.success());
+        if opened {
+            return Ok(());
+        }
+    }
     std::fs::create_dir_all(&paths.home).map_err(|e| e.to_string())?;
     let log_path = paths.log();
     // Keep one old log; never let it grow without bound.

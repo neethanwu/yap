@@ -49,8 +49,9 @@ pub async fn voices(s: &Services, key: &str) -> Result<Vec<Voice>> {
     page(s, key, &[("page_size", "100"), ("self", "true")]).await
 }
 
-/// A search of Fish's library, most used first. Fish marks no voices as its own, so
-/// without a query there is nothing to list: community voices only come from a search.
+/// Fish's library. Without a query: voices Fish has licensed from their owners, so the
+/// first list never offers someone's cloned voice. A search, most used first, reaches
+/// the whole community library.
 pub async fn library(s: &Services, key: &str, query: Option<&str>) -> Result<Vec<Voice>> {
     match query.map(str::trim).filter(|q| !q.is_empty()) {
         Some(q) => {
@@ -61,7 +62,7 @@ pub async fn library(s: &Services, key: &str, query: Option<&str>) -> Result<Vec
             )
             .await
         }
-        None => Ok(Vec::new()),
+        None => page(s, key, &[("page_size", "60"), ("licensed", "true")]).await,
     }
 }
 

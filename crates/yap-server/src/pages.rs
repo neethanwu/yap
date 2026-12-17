@@ -1,4 +1,4 @@
-//! The settings page and the setup guide, built into the binary. Plain HTML, CSS and JS:
+//! The settings page, the setup guide, the first-run checklist and the menu bar menu, built into the binary. Plain HTML, CSS and JS:
 //! no build step, nothing fetched from the internet.
 
 use std::sync::LazyLock;
@@ -12,6 +12,8 @@ use yap_core::VERSION;
 const HEADER: &str = include_str!("../assets/header.html");
 const SETTINGS: &str = include_str!("../assets/settings.html");
 const GUIDE: &str = include_str!("../assets/guide.html");
+const WELCOME: &str = include_str!("../assets/welcome.html");
+const MENU: &str = include_str!("../assets/menu.html");
 
 /// Pages share one header; the version is the binary's own.
 fn page(body: &str) -> String {
@@ -60,6 +62,8 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
         .route("/", get(|| async { serve(HTML, SETTINGS_PAGE.as_str()) }))
         .route("/guide", get(|| async { serve(HTML, GUIDE_PAGE.as_str()) }))
+        .route("/welcome", get(|| async { serve(HTML, WELCOME) }))
+        .route("/menu", get(|| async { serve(HTML, MENU) }))
         .route(
             "/assets/app.css",
             asset!("text/css; charset=utf-8", "app.css"),
@@ -71,6 +75,14 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route(
             "/assets/guide.js",
             asset!("text/javascript; charset=utf-8", "guide.js"),
+        )
+        .route(
+            "/assets/welcome.js",
+            asset!("text/javascript; charset=utf-8", "welcome.js"),
+        )
+        .route(
+            "/assets/menu.js",
+            asset!("text/javascript; charset=utf-8", "menu.js"),
         )
         .route("/assets/mark.svg", asset!("image/svg+xml", "mark.svg"))
         .route(

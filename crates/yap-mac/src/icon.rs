@@ -1,0 +1,80 @@
+//! The menu bar icon: the speaking ball, drawn as template images so macOS tints it for
+//! light and dark menu bars.
+
+const BALL: &str = "M37.3 32.0C37.3 23.1 30.1 16.0 21.3 16.0C12.5 16.0 5.3 23.1 5.3 32.0C5.3 40.8 12.5 48.0 21.3 48.0C30.1 48.0 37.3 40.8 37.3 32.0ZM28.0 29.1C28.7 28.2 29.9 27.9 31.0 28.3C32.0 28.7 32.7 29.8 32.7 30.9C32.6 35.1 30.3 39.0 26.6 41.1C22.9 43.3 18.4 43.3 14.7 41.3C13.7 40.8 13.1 39.7 13.3 38.5C13.5 37.4 14.3 36.5 15.4 36.3C20.3 35.4 24.7 32.8 28.0 29.1Z";
+const ARC1: &str = "M44.4 45.5C49.3 37.1 49.3 26.8 44.4 18.4C43.6 17.0 41.7 16.5 40.3 17.4C38.8 18.2 38.3 20.0 39.2 21.5C43.0 27.9 43.0 36.0 39.2 42.4C38.3 43.9 38.8 45.7 40.3 46.6C41.7 47.4 43.6 46.9 44.4 45.5Z";
+const ARC2: &str = "M56.5 45.0C59.6 36.6 59.6 27.3 56.5 18.9C55.9 17.3 54.2 16.5 52.6 17.1C51.1 17.7 50.3 19.4 50.8 21.0C53.5 28.1 53.5 35.8 50.8 42.9C50.3 44.5 51.1 46.2 52.6 46.8C54.2 47.4 55.9 46.6 56.5 45.0Z";
+
+/// Height in points. The view box is cropped to the mark's own height, so the ball comes
+/// out about 16 pt across, the size of other menu bar icons.
+pub const HEIGHT: f64 = 18.0;
+/// The view box height: the mark spans y 14 to 50.
+const BOX: f64 = 36.0;
+
+/// An icon: SVG text and its width in viewBox units.
+pub struct Svg {
+    pub text: String,
+    pub width: f64,
+}
+
+fn svg(width: f64, body: &str) -> Svg {
+    Svg {
+        text: format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="4 14 {width} {BOX}">{body}</svg>"#,
+            w = points(width),
+            h = HEIGHT,
+        ),
+        width,
+    }
+}
+
+/// A width in viewBox units, in points.
+pub fn points(width: f64) -> f64 {
+    width * HEIGHT / BOX
+}
+
+/// Idle: the ball alone.
+pub fn ready() -> Svg {
+    svg(35.0, &format!(r#"<path d="{BALL}"/>"#))
+}
+
+/// Speaking: the arcs appear one after the other. `frame` is 0, 1 or 2; all three are
+/// the same width so the menu bar doesn't shift while it plays.
+pub fn speaking(frame: usize) -> Svg {
+    let arcs = match frame {
+        0 => String::new(),
+        1 => format!(r#"<path d="{ARC1}"/>"#),
+        _ => format!(r#"<path d="{ARC1}"/><path d="{ARC2}" fill-opacity="0.5"/>"#),
+    };
+    svg(56.0, &format!(r#"<path d="{BALL}"/>{arcs}"#))
+}
+
+/// Sound off: a dimmed ball with one slash.
+pub fn off() -> Svg {
+    svg(
+        56.0,
+        &format!(
+            r#"<path d="{BALL}" fill-opacity="0.35"/><path d="M42 20L56 44" stroke="black" stroke-width="3" stroke-linecap="round"/>"#
+        ),
+    )
+}
+
+/// Something went wrong: the ball with a small dot.
+pub fn trouble() -> Svg {
+    svg(
+        41.0,
+        &format!(r#"<path d="{BALL}"/><circle cx="38.5" cy="18.5" r="4.5"/>"#),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_keep_one_width() {
+        let w: Vec<f64> = (0..3).map(|f| speaking(f).width).collect();
+        assert!(w.iter().all(|x| *x == w[0]));
+        assert!(ready().text.contains(r#"height="18""#));
+    }
+}

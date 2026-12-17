@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en" class="welcome-page">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>yap</title>
+<link rel="preload" href="/assets/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<main class="welcome">
+  <div class="welcome-hero">
+    <svg class="welcome-mark-logo" width="34" height="27" viewBox="4 10 56 44" aria-hidden="true">
+      <path d="M37.3 32.0C37.3 23.1 30.1 16.0 21.3 16.0C12.5 16.0 5.3 23.1 5.3 32.0C5.3 40.8 12.5 48.0 21.3 48.0C30.1 48.0 37.3 40.8 37.3 32.0ZM28.0 29.1C28.7 28.2 29.9 27.9 31.0 28.3C32.0 28.7 32.7 29.8 32.7 30.9C32.6 35.1 30.3 39.0 26.6 41.1C22.9 43.3 18.4 43.3 14.7 41.3C13.7 40.8 13.1 39.7 13.3 38.5C13.5 37.4 14.3 36.5 15.4 36.3C20.3 35.4 24.7 32.8 28.0 29.1Z" fill="#fff"/>
+      <path class="arc arc1" d="M44.4 45.5C49.3 37.1 49.3 26.8 44.4 18.4C43.6 17.0 41.7 16.5 40.3 17.4C38.8 18.2 38.3 20.0 39.2 21.5C43.0 27.9 43.0 36.0 39.2 42.4C38.3 43.9 38.8 45.7 40.3 46.6C41.7 47.4 43.6 46.9 44.4 45.5Z" fill="#fff"/>
+      <path class="arc arc2" d="M56.5 45.0C59.6 36.6 59.6 27.3 56.5 18.9C55.9 17.3 54.2 16.5 52.6 17.1C51.1 17.7 50.3 19.4 50.8 21.0C53.5 28.1 53.5 35.8 50.8 42.9C50.3 44.5 51.1 46.2 52.6 46.8C54.2 47.4 55.9 46.6 56.5 45.0Z" fill="#fff"/>
+    </svg>
+    <div>
+      <h1>yap lives up here</h1>
+      <p id="welcome-sub">One key and your agents can speak.</p>
+    </div>
+  </div>
+  <ol class="welcome-steps" id="steps"></ol>
+  <div class="welcome-actions">
+    <a class="welcome-open" id="open" href="yap://settings?at=key">Add a key</a>
+    <a class="welcome-later" href="yap://close">Later</a>
+  </div>
+</main>
+<script src="/assets/welcome.js"></script>
+</body>
+</html>

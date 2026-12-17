@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build one universal (arm64 + x86_64) macOS binary at target/universal/yap.
-# Signed here; the .app bundle and notarization come later.
+# Also wraps it in target/universal/yap.app. Notarization comes in M5.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -18,3 +18,4 @@ lipo -info target/universal/yap
 if [ "${YAP_SIGN:-1}" = 1 ]; then
   scripts/sign.sh target/universal/yap
 fi
+scripts/bundle.sh target/universal/yap target/universal
