@@ -112,26 +112,12 @@ enum KeyAction {
     Remove { provider: String },
 }
 
-impl Command {
-    /// For commands later milestones build.
-    fn milestone(&self) -> Option<&'static str> {
-        match self {
-            Command::Open => Some("M3"),
-            _ => None,
-        }
-    }
-}
-
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let command = cli.command.unwrap_or(Command::Open);
     if cli.version || matches!(command, Command::Version) {
         out!("{VERSION}");
         return ExitCode::SUCCESS;
-    }
-    if let Some(m) = command.milestone() {
-        eprintln!("yap: this command isn't built yet in the Rust version (planned for {m}).");
-        return ExitCode::from(2);
     }
     init_logging(matches!(command, Command::Serve));
     let runtime = tokio::runtime::Runtime::new().expect("a Tokio runtime");
@@ -195,20 +181,34 @@ async fn run(command: Command, paths: Paths) -> CliResult {
         }
         Command::Connect { agent } => connect(&paths, &agent, true),
         Command::Disconnect { agent } => connect(&paths, &agent, false),
+        Command::Open => open_settings(&paths).await,
         Command::Setup => {
             connect(&paths, "all", true)?;
-            out!("Settings open with `yap open` once the app is built (M3).");
-            Ok(())
+            open_settings(&paths).await
         }
         Command::Skill => {
             let settings = load_settings(&paths)?;
             out!("{}", yap_core::skill::skill(&settings));
             Ok(())
         }
-        Command::Open | Command::Version => {
+        Command::Version => {
             unreachable!("handled in main")
         }
     }
+}
+
+/// Start yap if it isn't running, then show its settings in the browser.
+async fn open_settings(paths: &Paths) -> CliResult {
+    Client::new(paths).ensure(paths).await?;
+    let url = format!("http://{}:{}/", yap_core::paths::HOST, paths.port);
+    let opened = std::process::Command::new("open")
+        .arg(&url)
+        .status()
+        .is_ok_and(|s| s.success());
+    if !opened {
+        out!("Settings: {url}");
+    }
+    Ok(())
 }
 
 fn provider_arg(s: &str) -> CliResult<ProviderId> {

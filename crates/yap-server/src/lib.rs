@@ -28,6 +28,8 @@ use yap_core::settings::{Patch, ProviderId, Settings, VoiceChoice};
 use yap_core::speaker::{Kind, Line, Replaces, Said, Speaker, TryVoice, Who};
 use yap_core::{Error, VERSION};
 
+mod pages;
+
 /// What the server works with. The key store and services are the speaker's own.
 pub struct Context {
     pub speaker: Speaker,
@@ -97,6 +99,8 @@ pub fn router(ctx: Context, shutdown: CancellationToken) -> Router {
         .route("/api/keys-changed", post(keys_changed))
         .route("/api/shutdown", post(shut_down))
         .route("/api/events", get(events))
+        .route("/SKILL.md", get(skill_file))
+        .merge(pages::routes())
         .layer(middleware::from_fn_with_state(port, guard))
         .with_state(app)
 }
@@ -674,6 +678,14 @@ async fn skill(State(app): State<App>) -> Response {
     }
 }
 
+/// The skill as a page of its own, for "Open SKILL.md".
+async fn skill_file(State(app): State<App>) -> Response {
+    match app.settings() {
+        Ok(s) => pages::skill_file(yap_core::skill::skill(&s)),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
 /// An agent session started or the service changed: get a connection ready.
 async fn warm(State(app): State<App>) -> Json<serde_json::Value> {
     app.ctx.speaker.warm();
@@ -795,6 +807,47 @@ mod tests {
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn pages_are_built_in_and_locked_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let res = app(&dir).oneshot(send("GET", "/", "")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let csp = res.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("default-src 'self'"));
+        let html = res.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8_lossy(&html);
+        assert!(
+            html.contains(&format!("v{VERSION}")),
+            "the header shows the version"
+        );
+        assert!(!html.contains("<!--header-->"));
+
+        for path in [
+            "/guide",
+            "/assets/app.css",
+            "/assets/settings.js",
+            "/assets/guide.js",
+            "/assets/mark.svg",
+            "/assets/fonts/Geist-Variable.woff2",
+            "/assets/fonts/GeistMono-Variable.woff2",
+            "/SKILL.md",
+        ] {
+            let res = app(&dir).oneshot(send("GET", path, "")).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{path}");
+        }
+
+        // Another site can't load them through a rebinding name either.
+        let req = axum::http::Request::builder()
+            .uri("/")
+            .header("host", "evil.example:7999")
+            .body(Body::empty())
+            .unwrap();
+        let res = app(&dir).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

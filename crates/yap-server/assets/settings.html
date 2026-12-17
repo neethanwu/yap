@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>yap</title>
+<link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
+<link rel="preload" href="/assets/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<div class="page">
+  <!--header-->
+
+  <main class="bento">
+    <div class="bento-row">
+      <section class="voice" id="voice" aria-label="Voice"></section>
+      <section class="card often" aria-labelledby="often-title">
+        <div class="card-head"><div class="card-title" id="often-title">How often they speak</div></div>
+        <div class="options" id="often" role="radiogroup" aria-labelledby="often-title"></div>
+        <div class="hint caption" id="often-hint">A hint, not a rule. Each agent still decides when something is worth saying.</div>
+      </section>
+    </div>
+
+    <section class="card" aria-labelledby="agents-title">
+      <div class="card-head">
+        <div class="card-title" id="agents-title">Agents</div>
+        <div class="muted" id="agents-count"></div>
+      </div>
+      <div class="columns" id="agents"></div>
+    </section>
+
+    <section class="card" aria-labelledby="service-title">
+      <div class="card-head">
+        <div class="card-title" id="service-title">Speech service</div>
+        <div class="muted">Keys stay on this Mac</div>
+      </div>
+      <div class="service-body">
+        <div class="providers" id="providers"></div>
+        <div class="detail" id="detail"></div>
+      </div>
+    </section>
+
+    <section class="skill" aria-labelledby="skill-title">
+      <div class="about">
+        <div class="card-title" id="skill-title">The skill</div>
+        <p>Installed into each agent as a skill, and sent again as instructions when yap connects. It tells the agent it now has a voice channel to the user, and how to use it alongside the chat and the screen.</p>
+        <p>What to say, when to say it, and whether to say it at all stays with the agent.</p>
+        <div class="actions">
+          <a class="chip" href="/SKILL.md" target="_blank">Open SKILL.md</a>
+          <button class="chip" id="copy-skill" type="button">Copy</button>
+        </div>
+      </div>
+      <pre id="skill"></pre>
+    </section>
+  </main>
+</div>
+
+<div id="panel-root"></div>
+<script src="/assets/settings.js"></script>
+</body>
+</html>

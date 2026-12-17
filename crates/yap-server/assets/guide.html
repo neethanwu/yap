@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup guide · yap</title>
+<link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
+<link rel="preload" href="/assets/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<div class="page">
+  <!--header-->
+
+  <div class="guide">
+    <nav class="toc" aria-label="On this page">
+      <div class="label caption">On this page</div>
+      <a href="#voice" class="on"><span class="n">1</span>Add a voice</a>
+      <a href="#trust"><span class="n">2</span>Let agents speak freely</a>
+      <a href="#login"><span class="n">3</span>Start with your Mac</a>
+      <a href="#pick"><span class="n">4</span>Pick a voice</a>
+      <a href="#quiet"><span class="n">5</span>If it stays quiet</a>
+      <div class="rule"></div>
+      <a href="/" class="back">
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 4L6 8L10 12" fill="none" stroke="#62666E" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Back to settings
+      </a>
+    </nav>
+
+    <main class="content">
+      <div class="intro">
+        <div class="words">
+          <div class="kicker">Setup guide</div>
+          <h1>Get yap talking</h1>
+          <p>Five minutes, once. yap needs a voice to speak with, a little trust from your agents, and a spot in your menu bar.</p>
+        </div>
+        <svg width="160" height="126" viewBox="4 10 56 44" aria-hidden="true"><path d="M37.3 32.0C37.3 23.1 30.1 16.0 21.3 16.0C12.5 16.0 5.3 23.1 5.3 32.0C5.3 40.8 12.5 48.0 21.3 48.0C30.1 48.0 37.3 40.8 37.3 32.0ZM28.0 29.1C28.7 28.2 29.9 27.9 31.0 28.3C32.0 28.7 32.7 29.8 32.7 30.9C32.6 35.1 30.3 39.0 26.6 41.1C22.9 43.3 18.4 43.3 14.7 41.3C13.7 40.8 13.1 39.7 13.3 38.5C13.5 37.4 14.3 36.5 15.4 36.3C20.3 35.4 24.7 32.8 28.0 29.1Z" fill="#FFFFFF"/><path d="M44.4 45.5C49.3 37.1 49.3 26.8 44.4 18.4C43.6 17.0 41.7 16.5 40.3 17.4C38.8 18.2 38.3 20.0 39.2 21.5C43.0 27.9 43.0 36.0 39.2 42.4C38.3 43.9 38.8 45.7 40.3 46.6C41.7 47.4 43.6 46.9 44.4 45.5Z" fill="#FFFFFF"/><path d="M56.5 45.0C59.6 36.6 59.6 27.3 56.5 18.9C55.9 17.3 54.2 16.5 52.6 17.1C51.1 17.7 50.3 19.4 50.8 21.0C53.5 28.1 53.5 35.8 50.8 42.9C50.3 44.5 51.1 46.2 52.6 46.8C54.2 47.4 55.9 46.6 56.5 45.0Z" fill="#FFFFFF80"/></svg>
+      </div>
+
+      <section class="section" id="voice">
+        <div class="title">
+          <div class="n caption">01</div>
+          <h2>Add a voice</h2>
+          <p>yap doesn't make voices itself. It speaks through a service you choose, with your own key. The key stays on this Mac and goes only to that service.</p>
+        </div>
+        <div class="tiles">
+          <div class="tile">
+            <div class="top"><span class="name">ElevenLabs</span><a class="caption" href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener">Get a key ↗</a></div>
+            <p>Most natural voices. Free to start.</p>
+          </div>
+          <div class="tile">
+            <div class="top"><span class="name">Fish Audio</span><a class="caption" href="https://fish.audio/app/api-keys/" target="_blank" rel="noopener">Get a key ↗</a></div>
+            <p>Great in Chinese, huge voice library.</p>
+          </div>
+          <div class="tile">
+            <div class="top"><span class="name">OpenRouter</span><a class="caption" href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener">Get a key ↗</a></div>
+            <p>One key for several speech models.</p>
+          </div>
+        </div>
+        <div class="where-to"><a class="tag" href="/">Settings → Speech service</a><span>Paste the key. A check mark means it works.</span></div>
+      </section>
+
+      <section class="section" id="trust">
+        <div class="title">
+          <div class="n caption">02</div>
+          <h2>Let agents speak without asking</h2>
+          <p>Most agents ask before they use a new tool. When yap connects an agent, it allows its voice tools up front, so the agent never stops to ask. They can only speak, take back a line, or check what was heard.</p>
+        </div>
+        <div class="tabs" role="tablist">
+          <button class="tab on" type="button" role="tab" data-tab="claude">Claude Code</button>
+          <button class="tab" type="button" role="tab" data-tab="codex">Codex</button>
+          <button class="tab" type="button" role="tab" data-tab="cursor">Cursor</button>
+          <button class="tab" type="button" role="tab" data-tab="others">Others</button>
+        </div>
+
+        <div class="ways" data-panel="claude">
+          <div class="way">
+            <div class="head">When it asks</div>
+            <div class="prompt"><span class="q">Use yap · speak?</span><span>1. Yes</span><span class="pick">› 2. Yes, and don't ask again</span><span>3. No</span></div>
+            <p class="small foot-note">Pick the second option once.</p>
+          </div>
+          <div class="way">
+            <div class="head">Or allow it ahead of time <button type="button" data-copy>Copy</button></div>
+<pre class="code">// ~/.claude/settings.json
+{
+  "permissions": {
+    "allow": [
+      "mcp__yap__speak",
+      "mcp__yap__unsay",
+      "mcp__yap__voice_status"
+    ]
+  }
+}</pre>
+            <p class="small foot-note">Applies to the CLI, the desktop app and IDEs.</p>
+          </div>
+        </div>
+
+        <div class="ways" data-panel="codex" hidden>
+          <div class="way">
+            <div class="head">When it asks</div>
+            <p class="small">If Codex asks before yap speaks, choose the answer that always allows it. It asks once for each of the three tools at most.</p>
+          </div>
+          <div class="way">
+            <div class="head">Or allow it ahead of time <button type="button" data-copy>Copy</button></div>
+<pre class="code"># ~/.codex/config.toml
+[mcp_servers.yap.tools.speak]
+approval_mode = "approve"
+
+[mcp_servers.yap.tools.unsay]
+approval_mode = "approve"
+
+[mcp_servers.yap.tools.voice_status]
+approval_mode = "approve"</pre>
+            <p class="small foot-note">Applies to the CLI, the app and IDEs.</p>
+          </div>
+        </div>
+
+        <div class="ways" data-panel="cursor" hidden>
+          <div class="way">
+            <div class="head">When it asks</div>
+            <p class="small">If Cursor asks before yap speaks, add the tool to its allowlist. It asks once for each of the three tools at most.</p>
+          </div>
+          <div class="way">
+            <div class="head">Or allow it ahead of time <button type="button" data-copy>Copy</button></div>
+<pre class="code">// ~/.cursor/permissions.json
+{
+  "mcpAllowlist": [
+    "yap:speak",
+    "yap:unsay",
+    "yap:voice_status"
+  ]
+}</pre>
+            <p class="small foot-note">Applies to the editor and the CLI.</p>
+          </div>
+        </div>
+
+        <div class="ways" data-panel="others" hidden>
+          <div class="way">
+            <div class="head">Allowed for you</div>
+            <div class="prompt">
+              <span class="q">Gemini CLI</span><span>~/.gemini/policies/yap.toml</span>
+              <span class="q">Antigravity</span><span>~/.gemini/antigravity-cli/settings.json</span>
+              <span class="q">Kiro</span><span>autoApprove in ~/.kiro/settings/mcp.json</span>
+              <span class="q">Amp</span><span>never asks for servers in its global settings</span>
+            </div>
+            <p class="small foot-note">yap writes these when you turn the agent on.</p>
+          </div>
+          <div class="way">
+            <div class="head">Allow once when asked</div>
+            <div class="prompt">
+              <span class="q">GitHub Copilot · Grok Build · Windsurf · Claude app</span>
+              <span>These keep their own list of trusted tools. When one asks about yap, pick the option that always allows it.</span>
+            </div>
+            <p class="small foot-note">It only ever asks about speak, unsay and voice_status.</p>
+          </div>
+        </div>
+      </section>
+
+      <div class="pair">
+        <section class="section" id="login">
+          <div class="title">
+            <div class="n caption">03</div>
+            <h2>Start with your Mac</h2>
+            <p>yap adds itself to Login Items when you install it. If the menu bar icon is gone after a restart, turn it back on here.</p>
+          </div>
+          <div class="mock" aria-hidden="true">
+            <div class="path caption">System Settings → General → Login Items &amp; Extensions</div>
+            <div class="window">
+              <div class="label caption">Open at Login</div>
+              <div class="item">
+                <span class="app"><svg width="14" height="11" viewBox="4 10 56 44"><path d="M37.3 32.0C37.3 23.1 30.1 16.0 21.3 16.0C12.5 16.0 5.3 23.1 5.3 32.0C5.3 40.8 12.5 48.0 21.3 48.0C30.1 48.0 37.3 40.8 37.3 32.0ZM28.0 29.1C28.7 28.2 29.9 27.9 31.0 28.3C32.0 28.7 32.7 29.8 32.7 30.9C32.6 35.1 30.3 39.0 26.6 41.1C22.9 43.3 18.4 43.3 14.7 41.3C13.7 40.8 13.1 39.7 13.3 38.5C13.5 37.4 14.3 36.5 15.4 36.3C20.3 35.4 24.7 32.8 28.0 29.1Z" fill="#FFFFFF"/><path d="M44.4 45.5C49.3 37.1 49.3 26.8 44.4 18.4C43.6 17.0 41.7 16.5 40.3 17.4C38.8 18.2 38.3 20.0 39.2 21.5C43.0 27.9 43.0 36.0 39.2 42.4C38.3 43.9 38.8 45.7 40.3 46.6C41.7 47.4 43.6 46.9 44.4 45.5Z" fill="#FFFFFF"/></svg></span>
+                <span class="grow">yap</span>
+                <span class="switch" aria-checked="true"></span>
+              </div>
+            </div>
+          </div>
+          <p class="small">yap asks for nothing else. No microphone, no screen, no accessibility access.</p>
+        </section>
+
+        <section class="section" id="pick">
+          <div class="title">
+            <div class="n caption">04</div>
+            <h2>Pick a voice</h2>
+            <p>Open Settings → Voice → All voices. Press play to hear one, then use it. Every agent speaks in the same voice.</p>
+          </div>
+          <ul class="tips">
+            <li><span class="letter-dot">a</span>Type a sentence you'd actually hear into “Previews say”, then play a few voices to compare.</li>
+            <li><span class="letter-dot">b</span>1.1× suits most people who listen while they work.</li>
+            <li><span class="letter-dot">c</span>Voices you design or clone in ElevenLabs show up here too.</li>
+          </ul>
+        </section>
+      </div>
+
+      <section class="section quiet" id="quiet">
+        <div class="title">
+          <div class="n caption">05</div>
+          <h2>If it stays quiet</h2>
+        </div>
+        <div>
+          <div class="problem-row">
+            <h3>I hear nothing at all</h3>
+            <ul>
+              <li>Check that Sound is on in the menu bar.</li>
+              <li>Check your Mac's output device and volume. yap plays wherever your Mac plays sound.</li>
+              <li>Open Settings → Speech service. No check mark means the key needs another look.</li>
+            </ul>
+          </div>
+          <div class="problem-row">
+            <h3>One agent never speaks</h3>
+            <ul>
+              <li>Make sure it's turned on in Settings → Agents.</li>
+              <li>Start a new session in that agent, so it picks up yap.</li>
+              <li>On Quiet, agents speak rarely by design.</li>
+            </ul>
+          </div>
+          <div class="problem-row">
+            <h3>Speech starts late</h3>
+            <ul>
+              <li>Pick a faster model, like ElevenLabs Flash v2.5.</li>
+              <li>A slow network adds a beat before the first word.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <footer class="guide-foot">
+        <span>Still stuck? Open an issue and tell us what you tried.</span>
+        <a href="https://github.com/neethanwu/yap/issues" target="_blank" rel="noopener">GitHub issues ↗</a>
+      </footer>
+    </main>
+  </div>
+</div>
+
+<script src="/assets/guide.js"></script>
+</body>
+</html>

@@ -287,18 +287,15 @@ fn annotate(p: ProviderId, live: Vec<LiveModel>) -> Vec<Model> {
     let mut new: Vec<Model> = live
         .into_iter()
         .filter(|m| !known.iter().any(|(id, _)| **id == m.id))
+        // Shown by id, as the service names it: yap hasn't tried it, so no friendly name.
         .map(|m| Model {
-            name: if m.name.is_empty() {
-                m.id.clone()
-            } else {
-                m.name
-            },
+            name: m.id.clone(),
             id: m.id,
             note: None,
             new: true,
         })
         .collect();
-    new.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    new.sort_by(|a, b| a.id.cmp(&b.id));
     out.extend(new);
     out
 }
