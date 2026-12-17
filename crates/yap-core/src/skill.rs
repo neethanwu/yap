@@ -160,22 +160,35 @@ often uses more than one: say the gist out loud while the detail waits on screen
 {often}
 This is the user's hint. You still decide when something is worth saying.
 
-## When other agents are talking
+## One voice, many hands
 - The user may have several agents working at once. You all share one voice and one queue,
-  and yap tells the user who is talking when the speaker changes.
-- speak tells you who is ahead of you and how many others are waiting. When others are
-  waiting, say less.
+  and to the user it should sound like one assistant keeping them posted, not a crowd.
+- Lead with what the line is about, not with who you are: \"The web migration ran. Two tables
+  conflict and I need you to pick one.\" Name the project or task when the user could
+  wonder which one you mean; if you don't, yap names it when the speaker changes.
 - Mark what kind of line it is: kind \"question\" when you need an answer, \"update\" for
   progress, \"result\" otherwise. Questions go first; an update that waits too long is
   dropped, and a newer update replaces your older one, so updates never arrive stale.
-- If speak says the user stopped your last line, take the hint: say less, or write it instead.
+- When others are waiting, say less: fold several points into one line.
+
+## Knowing what was heard
+- Every speak result names your line's id and tells you what became of your earlier lines:
+  heard, stopped by the user, withdrawn, replaced, or dropped as stale.
+- A line that was never heard and still matters: say it again, shorter. One that no longer
+  matters: let it go.
+- If the user stopped you, take the hint: say less, or write it instead.
+- voice_status shows what's playing, your lines still waiting, who else is waiting, and when
+  the user last pressed stop. Check it when you come back from a long stretch of work,
+  not before every line.
 
 ## How your voice works
 - speak returns at once and plays in the background. Say the gist as soon as you know it;
   you don't have to finish the work first. The first words start sooner when the first sentence is short.
 - Several speak calls from you play back to back, so you can start with the point and add to it.
-- If you got something wrong, speak again with interrupt: true to cut yourself off and correct it.
-  It only ever cuts off your own lines.
+- Things changed before a line was heard? speak again with replaces set to its id: the new
+  line takes its place, or cuts it off if it is playing. replaces \"all\" replaces everything
+  of yours still playing or waiting. unsay takes lines back without saying anything new.
+- All of this only ever touches your own lines.
 
 ## Your voice
 {}
@@ -185,10 +198,19 @@ This is the user's hint. You still decide when something is worth saying.
     )
 }
 
+/// The MCP tools yap serves.
+pub const TOOLS: &[&str] = &["speak", "unsay", "voice_status"];
+
 /// The `speak` tool's description: short, because the skill carries the detail.
 pub const SPEAK_DESCRIPTION: &str = "Say something out loud to the user. Write it for the ear: the point first, short, \
 conversational, no markdown, code, paths or URLs. Returns at once and plays in the background; \
-the result tells you if you're queued behind another agent.";
+the result gives the line's id, says if you're queued behind another agent, and what became of your earlier lines.";
+
+pub const UNSAY_DESCRIPTION: &str = "Take back your own lines that haven't been heard yet: one by id, or all of them \
+if no id is given. A line that is playing is cut off.";
+
+pub const STATUS_DESCRIPTION: &str = "See the voice from where you stand: what is playing, your lines still waiting \
+(with their text), which other agents are waiting, what became of your earlier lines, and when the user last pressed stop.";
 
 #[cfg(test)]
 mod tests {

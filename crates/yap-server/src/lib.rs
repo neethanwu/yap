@@ -20,7 +20,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_util::sync::CancellationToken;
 use yap_core::VERSION;
 use yap_core::paths::HOST;
-use yap_core::speaker::{Kind, Line, Said, Speaker, Who};
+use yap_core::speaker::{Kind, Line, Replaces, Said, Speaker, Who};
 
 #[derive(Clone)]
 struct App {
@@ -39,6 +39,8 @@ pub fn router(speaker: Speaker, port: u16, shutdown: CancellationToken) -> Route
         .route("/api/health", get(health))
         .route("/api/state", get(state))
         .route("/api/say", post(say))
+        .route("/api/unsay", post(unsay))
+        .route("/api/session", post(session))
         .route("/api/skill", get(skill))
         .route("/api/stop", post(stop))
         .route("/api/warm", post(warm))
@@ -108,18 +110,49 @@ async fn state(State(app): State<App>) -> Json<yap_core::speaker::State> {
     Json(app.speaker.state())
 }
 
+/// Who is calling. Never carries anything the agent said.
+#[derive(Deserialize)]
+struct Caller {
+    agent: Option<String>,
+    /// One agent session, e.g. one `yap mcp` process. Lines from a session keep their
+    /// order, and replacing or taking back lines only reaches that session's own.
+    session: Option<String>,
+    /// The folder the agent works in.
+    project: Option<String>,
+}
+
+impl Caller {
+    fn who(&self) -> Who {
+        let agent = self
+            .agent
+            .as_deref()
+            .filter(|a| !a.trim().is_empty())
+            .unwrap_or("yap");
+        match self.session.as_deref().filter(|s| !s.is_empty()) {
+            Some(id) => Who::session(id, agent, self.project.as_deref()),
+            None => Who::named(agent),
+        }
+    }
+}
+
+/// A line id, or "all".
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ReplacesArg {
+    Line(u64),
+    Word(String),
+}
+
 #[derive(Deserialize)]
 struct SayBody {
     text: String,
     style: Option<String>,
-    agent: Option<String>,
-    /// One agent session, e.g. one `yap mcp` process. Lines from a session keep their
-    /// order, and `interrupt` only reaches that session's lines.
-    session: Option<String>,
-    /// The folder the agent works in.
-    project: Option<String>,
+    #[serde(flatten)]
+    caller: Caller,
     #[serde(default)]
     kind: Kind,
+    replaces: Option<ReplacesArg>,
+    /// Older callers: the same as `replaces: "all"`.
     #[serde(default)]
     interrupt: bool,
     #[serde(default)]
@@ -130,20 +163,20 @@ async fn say(State(app): State<App>, Json(b): Json<SayBody>) -> Response {
     if b.text.trim().is_empty() {
         return error(StatusCode::BAD_REQUEST, "text is required");
     }
-    let agent = b
-        .agent
-        .as_deref()
-        .filter(|a| !a.trim().is_empty())
-        .unwrap_or("yap");
-    let who = match b.session.as_deref().filter(|s| !s.is_empty()) {
-        Some(id) => Who::session(id, agent, b.project.as_deref()),
-        None => Who::named(agent),
+    let replaces = match b.replaces {
+        Some(ReplacesArg::Line(id)) => Some(Replaces::Line(id)),
+        Some(ReplacesArg::Word(w)) if w == "all" => Some(Replaces::All),
+        Some(ReplacesArg::Word(_)) => {
+            return error(StatusCode::BAD_REQUEST, "replaces is a line id or \"all\"");
+        }
+        None => b.interrupt.then_some(Replaces::All),
     };
+    let who = b.caller.who();
     let line = Line {
         text: &b.text,
         style: b.style.as_deref(),
         kind: b.kind,
-        interrupt: b.interrupt,
+        replaces,
     };
     let said = match app.speaker.say(line, &who) {
         Ok(s) => s,
@@ -160,6 +193,24 @@ async fn say(State(app): State<App>, Json(b): Json<SayBody>) -> Response {
         },
         said => Json(said).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct UnsayBody {
+    #[serde(flatten)]
+    caller: Caller,
+    /// One line; all of the session's lines when left out.
+    id: Option<u64>,
+}
+
+/// A session takes back its own lines.
+async fn unsay(State(app): State<App>, Json(b): Json<UnsayBody>) -> Response {
+    Json(app.speaker.unsay(&b.caller.who(), b.id)).into_response()
+}
+
+/// What one session can see of the voice. Hands over its reports.
+async fn session(State(app): State<App>, Json(c): Json<Caller>) -> Response {
+    Json(app.speaker.outlook(&c.who())).into_response()
 }
 
 /// The skill text for the settings in force now.

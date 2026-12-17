@@ -19,10 +19,10 @@ impl Backend for Local {
         yap_core::skill::skill(&settings)
     }
 
-    async fn say(&self, body: Value) -> Result<Value, String> {
+    async fn post(&self, path: &str, body: Value) -> Result<Value, String> {
         let client = Client::new(&self.paths);
         client.ensure(&self.paths).await?;
-        client.post("/api/say", &body).await
+        client.post(path, &body).await
     }
 
     async fn warm(&self) {

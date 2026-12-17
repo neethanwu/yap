@@ -105,14 +105,23 @@ impl Who {
     }
 }
 
+/// Which of a session's own lines a new line takes the place of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replaces {
+    /// One line, by id: if it is waiting the new line takes its place in the queue; if
+    /// it is playing it is cut off and the new line goes next.
+    Line(u64),
+    /// Everything of the session's that is playing or waiting.
+    All,
+}
+
 /// One line to say.
 #[derive(Debug, Clone, Default)]
 pub struct Line<'a> {
     pub text: &'a str,
     pub style: Option<&'a str>,
     pub kind: Kind,
-    /// Cut off this session's own line and drop its queued lines first.
-    pub interrupt: bool,
+    pub replaces: Option<Replaces>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -159,6 +168,48 @@ pub enum Outcome {
     },
 }
 
+/// What became of a line, as the session that said it is told.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "fate", rename_all = "snake_case")]
+pub enum Fate {
+    /// Played to the end.
+    Heard,
+    /// The user pressed stop: while it played, or before it got its turn.
+    StoppedByUser {
+        while_playing: bool,
+    },
+    /// The session took it back, or replaced it.
+    Withdrawn,
+    /// A newer update from the same session took its place.
+    Replaced,
+    /// An update that waited too long.
+    Stale,
+    Failed {
+        message: String,
+    },
+}
+
+impl Fate {
+    fn outcome(&self) -> Outcome {
+        match self {
+            Fate::Heard => Outcome::Done,
+            Fate::StoppedByUser { .. } | Fate::Withdrawn => Outcome::Stopped,
+            Fate::Replaced | Fate::Stale => Outcome::Dropped,
+            Fate::Failed { message } => Outcome::Failed {
+                message: message.clone(),
+            },
+        }
+    }
+}
+
+/// One line's fate.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Report {
+    pub id: u64,
+    #[serde(flatten)]
+    pub fate: Fate,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Said {
@@ -171,11 +222,72 @@ pub enum Said {
         behind: Option<String>,
         /// How many other sessions have lines waiting.
         others_waiting: usize,
-        /// The user stopped this session's previous line.
+        /// The user stopped one of this session's lines since it last spoke.
         you_were_stopped: bool,
+        /// What became of this session's earlier lines since it last asked.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        since_last: Vec<Report>,
     },
     /// Sound is off; nothing was queued.
     SoundOff,
+}
+
+/// Lines a session took back.
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
+pub struct Unsaid {
+    /// Every line withdrawn, in queue order.
+    pub withdrawn: Vec<u64>,
+    /// The one among them that was cut off while playing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut_off: Option<u64>,
+}
+
+/// What one session can see of the voice: its own lines in full, others only by name.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Outlook {
+    pub sound: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playing: Option<Playing>,
+    /// This session's lines that are waiting, in the order they will play.
+    pub yours: Vec<Waiting>,
+    /// Other sessions with lines waiting, in the order they will first speak.
+    pub others: Vec<Others>,
+    /// What became of this session's lines since it last asked.
+    pub since_last: Vec<Report>,
+    /// Seconds since the user last pressed stop, within the last ten minutes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_stopped_secs_ago: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Playing {
+    /// "Codex · web".
+    pub who: String,
+    pub kind: Kind,
+    pub yours: bool,
+    /// Only for the session's own line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Waiting {
+    pub id: u64,
+    pub text: String,
+    pub kind: Kind,
+    /// Lines that play before it, including the one playing now.
+    pub ahead: usize,
+    pub waited_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Others {
+    pub who: String,
+    pub lines: usize,
+    pub questions: usize,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -217,11 +329,21 @@ struct Prepared {
 }
 
 struct Current {
+    id: u64,
     who: Who,
+    kind: Kind,
+    /// Kept only while it plays, so the session can see its own line.
+    text: String,
+    started: Instant,
     cancel: CancellationToken,
-    /// Set when the session cut itself off, so it isn't told the user stopped it.
-    interrupted: bool,
+    /// Set, and already reported, when the line was cut off before it ended.
+    fate: Option<Fate>,
 }
+
+/// Reports wait this long for their session to ask; sessions come and go.
+const REPORTS_KEPT: Duration = Duration::from_secs(600);
+/// At most this many reports per session.
+const MAX_REPORTS: usize = 20;
 
 #[derive(Default)]
 struct Queue {
@@ -231,14 +353,22 @@ struct Queue {
     last: Option<String>,
     /// When each session last started a line.
     spoke: HashMap<String, Instant>,
-    /// Sessions whose last line the user stopped, until they speak again.
-    stopped: HashSet<String>,
+    /// What became of each session's lines, until it asks.
+    reports: HashMap<String, Vec<(Instant, Report)>>,
+    /// When the user last pressed stop.
+    user_stopped: Option<Instant>,
 }
 
 impl Queue {
     /// What to say before `who`'s line, if the speaker changes while several talk.
-    fn announcement(&self, who: &Who, previous: Option<&str>) -> Option<String> {
+    /// Nothing if the line already names the project: the listener knows what it's about.
+    fn announcement(&self, who: &Who, text: &str, previous: Option<&str>) -> Option<String> {
         if previous == Some(who.key.as_str()) {
+            return None;
+        }
+        if let Some(p) = &who.project
+            && text.to_lowercase().contains(&p.to_lowercase())
+        {
             return None;
         }
         let others = self
@@ -256,6 +386,45 @@ impl Queue {
             .iter()
             .rposition(|u| u.who.key == who.key || u.kind.rank() >= kind.rank())
             .map_or(0, |i| i + 1)
+    }
+
+    /// The line playing now, unless it has already been cut off.
+    fn playing(&self) -> Option<&Current> {
+        self.current.as_ref().filter(|c| c.fate.is_none())
+    }
+
+    fn report(&mut self, key: &str, id: u64, fate: Fate) {
+        self.reports.retain(|_, v| {
+            v.retain(|(t, _)| t.elapsed() < REPORTS_KEPT);
+            !v.is_empty()
+        });
+        let v = self.reports.entry(key.to_string()).or_default();
+        v.push((Instant::now(), Report { id, fate }));
+        if v.len() > MAX_REPORTS {
+            v.remove(0);
+        }
+    }
+
+    fn take_reports(&mut self, key: &str) -> Vec<Report> {
+        self.reports
+            .remove(key)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, r)| r)
+            .collect()
+    }
+
+    /// Cut off the line playing now with `fate`, if `which` says so. Returns its id.
+    fn cut(&mut self, which: impl Fn(&Current) -> bool, fate: Fate) -> Option<u64> {
+        let c = self
+            .current
+            .as_mut()
+            .filter(|c| c.fate.is_none() && which(c))?;
+        c.fate = Some(fate.clone());
+        c.cancel.cancel();
+        let (key, id) = (c.who.key.clone(), c.id);
+        self.report(&key, id, fate);
+        Some(id)
     }
 }
 
@@ -304,40 +473,68 @@ impl Speaker {
             return Err(Error::MissingKey(settings.provider));
         }
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut dropped = Vec::new();
+        let mut new = Some(Utterance {
+            id,
+            text: line.text.trim().to_string(),
+            style: line
+                .style
+                .map(str::to_string)
+                .filter(|s| !s.trim().is_empty()),
+            who: who.clone(),
+            kind: line.kind,
+            queued: Instant::now(),
+            prepared: None,
+        });
+        let mine = |u: &Utterance| u.who.key == who.key;
+        let mut gone: Vec<(Utterance, Fate)> = Vec::new();
         let said = {
             let mut q = self.inner.lock();
-            let you_were_stopped = q.stopped.remove(&who.key);
-            if line.interrupt {
-                if let Some(c) = q.current.as_mut().filter(|c| c.who.key == who.key) {
-                    c.interrupted = true;
-                    c.cancel.cancel();
+            let mut cut = None;
+            match line.replaces {
+                Some(Replaces::All) => {
+                    cut = q.cut(|c| c.who.key == who.key, Fate::Withdrawn);
+                    gone.extend(
+                        take_where(&mut q.waiting, mine)
+                            .into_iter()
+                            .map(|u| (u, Fate::Withdrawn)),
+                    );
                 }
-                dropped.extend(take_where(&mut q.waiting, |u| u.who.key == who.key));
+                Some(Replaces::Line(old)) => {
+                    cut = q.cut(|c| c.who.key == who.key && c.id == old, Fate::Withdrawn);
+                    if let Some(i) = q.waiting.iter().position(|u| mine(u) && u.id == old)
+                        && let Some(u) = new.take()
+                    {
+                        // Take its place, so a correction doesn't lose its turn.
+                        let old = std::mem::replace(&mut q.waiting[i], u);
+                        gone.push((old, Fate::Withdrawn));
+                    }
+                }
+                None => {}
             }
             if line.kind == Kind::Update {
                 // A newer update says the same thing better.
-                dropped.extend(take_where(&mut q.waiting, |u| {
-                    u.who.key == who.key && u.kind == Kind::Update
-                }));
+                gone.extend(
+                    take_where(&mut q.waiting, |u| {
+                        mine(u) && u.kind == Kind::Update && u.id != id
+                    })
+                    .into_iter()
+                    .map(|u| (u, Fate::Replaced)),
+                );
             }
-            let slot = q.slot(who, line.kind);
-            q.waiting.insert(
-                slot,
-                Utterance {
-                    id,
-                    text: line.text.trim().to_string(),
-                    style: line
-                        .style
-                        .map(str::to_string)
-                        .filter(|s| !s.trim().is_empty()),
-                    who: who.clone(),
-                    kind: line.kind,
-                    queued: Instant::now(),
-                    prepared: None,
-                },
-            );
-            let playing = q.current.as_ref().filter(|c| !c.cancel.is_cancelled());
+            if let Some(u) = new.take() {
+                // A correction of the line just cut off goes next.
+                let slot = if cut.is_some() {
+                    0
+                } else {
+                    q.slot(who, line.kind)
+                };
+                q.waiting.insert(slot, u);
+            }
+            for (u, fate) in &gone {
+                q.report(&u.who.key, u.id, fate.clone());
+            }
+            let slot = q.waiting.iter().position(|u| u.id == id).unwrap_or(0);
+            let playing = q.playing();
             // Whoever else goes first: the one speaking now, else the first in line.
             let behind = playing
                 .map(|c| &c.who)
@@ -345,27 +542,28 @@ impl Speaker {
                 .chain(q.waiting.iter().take(slot).map(|u| &u.who))
                 .find(|w| w.key != who.key)
                 .map(Who::label);
+            let ahead = slot + usize::from(playing.is_some());
             let others: HashSet<&str> = q
                 .waiting
                 .iter()
                 .filter(|u| u.who.key != who.key)
                 .map(|u| u.who.key.as_str())
                 .collect();
+            let others_waiting = others.len();
+            let since_last = q.take_reports(&who.key);
             Said::Queued {
                 id,
-                ahead: slot + usize::from(playing.is_some()),
+                ahead,
                 behind,
-                others_waiting: others.len(),
-                you_were_stopped,
+                others_waiting,
+                you_were_stopped: since_last
+                    .iter()
+                    .any(|r| matches!(r.fate, Fate::StoppedByUser { .. })),
+                since_last,
             }
         };
-        for u in dropped {
-            let outcome = if line.interrupt {
-                Outcome::Stopped
-            } else {
-                Outcome::Dropped
-            };
-            self.inner.finish(&u, outcome, None);
+        for (u, fate) in &gone {
+            self.inner.finish(u.id, &u.who, fate, None);
         }
         let waiting = self.inner.lock().waiting.len();
         self.inner.emit(Event::Queued {
@@ -377,6 +575,96 @@ impl Speaker {
         self.inner.wake.notify_one();
         self.inner.prepare_next();
         Ok(said)
+    }
+
+    /// Take back a session's own lines: one by id, or all of them. A line that is
+    /// playing is cut off.
+    pub fn unsay(&self, who: &Who, id: Option<u64>) -> Unsaid {
+        let which = |key: &str, line: u64| key == who.key && id.is_none_or(|i| i == line);
+        let (cut_off, gone) = {
+            let mut q = self.inner.lock();
+            let cut_off = q.cut(|c| which(&c.who.key, c.id), Fate::Withdrawn);
+            let gone = take_where(&mut q.waiting, |u| which(&u.who.key, u.id));
+            for u in &gone {
+                q.report(&u.who.key, u.id, Fate::Withdrawn);
+            }
+            (cut_off, gone)
+        };
+        for u in &gone {
+            self.inner.finish(u.id, &u.who, &Fate::Withdrawn, None);
+        }
+        Unsaid {
+            withdrawn: cut_off
+                .into_iter()
+                .chain(gone.iter().map(|u| u.id))
+                .collect(),
+            cut_off,
+        }
+    }
+
+    /// What `who` can see of the voice now. Hands over its reports.
+    pub fn outlook(&self, who: &Who) -> Outlook {
+        let sound = Settings::load(&self.inner.deps.settings_path)
+            .map(|s| s.sound)
+            .unwrap_or(true);
+        let mut q = self.inner.lock();
+        let playing = q.playing().map(|c| {
+            let yours = c.who.key == who.key;
+            Playing {
+                who: c.who.label(),
+                kind: c.kind,
+                yours,
+                id: yours.then_some(c.id),
+                text: yours.then(|| c.text.clone()),
+                secs: c.started.elapsed().as_secs(),
+            }
+        });
+        let before = usize::from(playing.is_some());
+        let yours = q
+            .waiting
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.who.key == who.key)
+            .map(|(i, u)| Waiting {
+                id: u.id,
+                text: u.text.clone(),
+                kind: u.kind,
+                ahead: i + before,
+                waited_secs: u.queued.elapsed().as_secs(),
+            })
+            .collect();
+        let mut others: Vec<(String, Others)> = Vec::new();
+        for u in q.waiting.iter().filter(|u| u.who.key != who.key) {
+            let i = match others.iter().position(|(k, _)| *k == u.who.key) {
+                Some(i) => i,
+                None => {
+                    others.push((
+                        u.who.key.clone(),
+                        Others {
+                            who: u.who.label(),
+                            lines: 0,
+                            questions: 0,
+                        },
+                    ));
+                    others.len() - 1
+                }
+            };
+            others[i].1.lines += 1;
+            others[i].1.questions += usize::from(u.kind == Kind::Question);
+        }
+        let user_stopped_secs_ago = q
+            .user_stopped
+            .map(|t| t.elapsed())
+            .filter(|d| *d < SEVERAL_SPEAKERS)
+            .map(|d| d.as_secs());
+        Outlook {
+            sound,
+            playing,
+            yours,
+            others: others.into_iter().map(|(_, o)| o).collect(),
+            since_last: q.take_reports(&who.key),
+            user_stopped_secs_ago,
+        }
     }
 
     /// The settings in force now.
@@ -405,17 +693,34 @@ impl Speaker {
     pub fn stop(&self) {
         let dropped = {
             let mut q = self.inner.lock();
+            q.user_stopped = Some(Instant::now());
+            q.cut(
+                |_| true,
+                Fate::StoppedByUser {
+                    while_playing: true,
+                },
+            );
             let dropped: Vec<Utterance> = q.waiting.drain(..).collect();
-            let mut stopped: Vec<String> = dropped.iter().map(|u| u.who.key.clone()).collect();
-            if let Some(c) = &q.current {
-                stopped.push(c.who.key.clone());
-                c.cancel.cancel();
+            for u in &dropped {
+                q.report(
+                    &u.who.key,
+                    u.id,
+                    Fate::StoppedByUser {
+                        while_playing: false,
+                    },
+                );
             }
-            q.stopped.extend(stopped);
             dropped
         };
-        for u in dropped {
-            self.inner.finish(&u, Outcome::Stopped, None);
+        for u in &dropped {
+            self.inner.finish(
+                u.id,
+                &u.who,
+                &Fate::StoppedByUser {
+                    while_playing: false,
+                },
+                None,
+            );
         }
     }
 
@@ -465,11 +770,12 @@ impl Inner {
         let _ = self.events.send(e);
     }
 
-    fn finish(&self, u: &Utterance, outcome: Outcome, first_sound_ms: Option<u64>) {
+    /// Announce that a line is done with. Its report was already filed under the lock.
+    fn finish(&self, id: u64, who: &Who, fate: &Fate, first_sound_ms: Option<u64>) {
         let f = Finished {
-            id: u.id,
-            agent: u.who.agent.clone(),
-            outcome,
+            id,
+            agent: who.agent.clone(),
+            outcome: fate.outcome(),
             first_sound_ms,
         };
         {
@@ -501,7 +807,7 @@ impl Inner {
             if next.prepared.is_some() {
                 return;
             }
-            let announcement = q.announcement(&next.who, Some(&current.who.key));
+            let announcement = q.announcement(&next.who, &next.text, Some(&current.who.key));
             (next.id, next.text.clone(), next.style.clone(), announcement)
         };
         // Failures (no key yet, say) surface when the line itself plays.
@@ -530,30 +836,37 @@ async fn worker(inner: Arc<Inner>) {
         let mut stale = Vec::new();
         let next = {
             let mut q = inner.lock();
-            loop {
+            let next = loop {
                 match q.waiting.pop_front() {
                     Some(u) if u.kind == Kind::Update && u.queued.elapsed() > UPDATE_GOES_STALE => {
                         stale.push(u);
                     }
                     other => break other,
                 }
+            };
+            for u in &stale {
+                q.report(&u.who.key, u.id, Fate::Stale);
             }
-            .map(|u| {
+            next.map(|u| {
                 let cancel = CancellationToken::new();
-                let announcement = q.announcement(&u.who, q.last.as_deref());
+                let announcement = q.announcement(&u.who, &u.text, q.last.as_deref());
                 q.last = Some(u.who.key.clone());
                 q.spoke.insert(u.who.key.clone(), Instant::now());
                 q.spoke.retain(|_, t| t.elapsed() < SEVERAL_SPEAKERS);
                 q.current = Some(Current {
+                    id: u.id,
                     who: u.who.clone(),
+                    kind: u.kind,
+                    text: u.text.clone(),
+                    started: Instant::now(),
                     cancel: cancel.clone(),
-                    interrupted: false,
+                    fate: None,
                 });
                 (u, cancel, announcement, q.waiting.len())
             })
         };
-        for u in stale {
-            inner.finish(&u, Outcome::Dropped, None);
+        for u in &stale {
+            inner.finish(u.id, &u.who, &Fate::Stale, None);
         }
         let Some((mut u, cancel, announcement, waiting)) = next else {
             inner.wake.notified().await;
@@ -568,36 +881,33 @@ async fn worker(inner: Arc<Inner>) {
 
         let started = Instant::now();
         let result = speak(&inner, &mut u, announcement, &cancel).await;
-        let (outcome, first_sound_ms) = match result {
-            Ok(first) if cancel.is_cancelled() => (Outcome::Stopped, first),
-            Err(_) if cancel.is_cancelled() => (Outcome::Stopped, None),
-            Ok(first) => (Outcome::Done, first),
-            Err(e) => (
-                Outcome::Failed {
+        let (fate, idle) = {
+            let mut q = inner.lock();
+            let cut = q.current.take().and_then(|c| c.fate);
+            let reported = cut.is_some();
+            let fate = match (cut, &result) {
+                // Already reported by whoever cut it off.
+                (Some(f), _) => f,
+                (None, Ok(_)) => Fate::Heard,
+                (None, Err(e)) => Fate::Failed {
                     message: e.to_string(),
                 },
-                None,
-            ),
+            };
+            if !reported {
+                q.report(&u.who.key, u.id, fate.clone());
+            }
+            (fate, q.waiting.is_empty())
         };
+        let first_sound_ms = result.ok().flatten();
         tracing::info!(
             id = u.id,
             agent = %u.who.agent,
-            outcome = ?outcome,
+            outcome = ?fate.outcome(),
             first_sound_ms,
             total_ms = started.elapsed().as_millis() as u64,
             "line finished"
         );
-        let idle = {
-            let mut q = inner.lock();
-            if let Some(c) = q.current.take()
-                && c.interrupted
-            {
-                // The session cut itself off; it wasn't the user.
-                q.stopped.remove(&c.who.key);
-            }
-            q.waiting.is_empty()
-        };
-        inner.finish(&u, outcome, first_sound_ms);
+        inner.finish(u.id, &u.who, &fate, first_sound_ms);
         if idle {
             inner.emit(Event::Idle);
         }
@@ -1188,10 +1498,12 @@ mod tests {
         let theirs = queued_id(r.speaker.say(line("theirs"), &cursor).unwrap());
         let fix = Line {
             text: "correction",
-            interrupt: true,
+            replaces: Some(Replaces::All),
             ..Line::default()
         };
         let said = r.speaker.say(fix, &codex).unwrap();
+        // The correction goes ahead of Cursor's line.
+        assert_eq!(order(&r), ["correction", "theirs"]);
         assert_eq!(
             r.speaker.wait(mine).await.unwrap().outcome,
             Outcome::Stopped
@@ -1201,17 +1513,30 @@ mod tests {
             Outcome::Stopped
         );
         let Said::Queued {
-            you_were_stopped, ..
+            you_were_stopped,
+            since_last,
+            ..
         } = said
         else {
             panic!()
         };
-        assert!(!you_were_stopped);
-        // Cursor's line is untouched and still ahead of the correction.
-        assert_eq!(r.speaker.inner.recent_finished(theirs), None);
         // Cutting yourself off doesn't count as the user stopping you.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!r.speaker.inner.lock().stopped.contains(&codex.key));
+        assert!(!you_were_stopped);
+        assert_eq!(
+            since_last,
+            [
+                Report {
+                    id: mine,
+                    fate: Fate::Withdrawn
+                },
+                Report {
+                    id: queued,
+                    fate: Fate::Withdrawn
+                }
+            ]
+        );
+        // Cursor's line is untouched.
+        assert_eq!(r.speaker.inner.recent_finished(theirs), None);
         r.speaker.stop();
     }
 
@@ -1270,6 +1595,215 @@ mod tests {
                 "Codex, yap.",
                 "fourth"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_replacement_takes_the_waiting_lines_place() {
+        let r = rig(Hold::UntilStopped, Some("k")).await;
+        let (codex, cursor) = (
+            Who::session("1", "Codex", None),
+            Who::session("2", "Cursor", None),
+        );
+        hold_the_floor(&r, &Who::named("Terminal")).await;
+        let old = queued_id(r.speaker.say(line("old"), &codex).unwrap());
+        r.speaker.say(line("theirs"), &cursor).unwrap();
+        r.speaker.say(line("after"), &codex).unwrap();
+        let fix = Line {
+            text: "new",
+            replaces: Some(Replaces::Line(old)),
+            ..Line::default()
+        };
+        let Said::Queued {
+            ahead, since_last, ..
+        } = r.speaker.say(fix, &codex).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(order(&r), ["new", "theirs", "after"]);
+        assert_eq!(ahead, 1);
+        assert_eq!(
+            since_last,
+            [Report {
+                id: old,
+                fate: Fate::Withdrawn
+            }]
+        );
+        // Replacing a line that is already gone just says the new one.
+        let late = Line {
+            text: "late",
+            replaces: Some(Replaces::Line(old)),
+            ..Line::default()
+        };
+        r.speaker.say(late, &codex).unwrap();
+        assert_eq!(order(&r), ["new", "theirs", "after", "late"]);
+        r.speaker.stop();
+    }
+
+    #[tokio::test]
+    async fn replacing_the_playing_line_cuts_it_off_and_goes_next() {
+        let r = rig(Hold::UntilStopped, Some("k")).await;
+        let (codex, cursor) = (
+            Who::session("1", "Codex", None),
+            Who::session("2", "Cursor", None),
+        );
+        let playing = hold_the_floor(&r, &codex).await;
+        r.speaker
+            .say(kind("question", Kind::Question), &cursor)
+            .unwrap();
+        let fix = Line {
+            text: "fixed",
+            replaces: Some(Replaces::Line(playing)),
+            ..Line::default()
+        };
+        r.speaker.say(fix, &codex).unwrap();
+        assert_eq!(order(&r), ["fixed", "question"]);
+        assert_eq!(
+            r.speaker.wait(playing).await.unwrap().outcome,
+            Outcome::Stopped
+        );
+        r.speaker.stop();
+    }
+
+    #[tokio::test]
+    async fn unsay_takes_back_only_your_own_lines() {
+        let r = rig(Hold::UntilStopped, Some("k")).await;
+        let (codex, cursor) = (
+            Who::session("1", "Codex", None),
+            Who::session("2", "Cursor", None),
+        );
+        let playing = hold_the_floor(&r, &codex).await;
+        let a = queued_id(r.speaker.say(line("a"), &codex).unwrap());
+        r.speaker.say(line("theirs"), &cursor).unwrap();
+        let b = queued_id(r.speaker.say(line("b"), &codex).unwrap());
+
+        let one = r.speaker.unsay(&codex, Some(b));
+        assert_eq!(
+            one,
+            Unsaid {
+                withdrawn: vec![b],
+                cut_off: None
+            }
+        );
+        // Cursor can't take back Codex's lines.
+        assert_eq!(r.speaker.unsay(&cursor, Some(a)), Unsaid::default());
+        let all = r.speaker.unsay(&codex, None);
+        assert_eq!(
+            all,
+            Unsaid {
+                withdrawn: vec![playing, a],
+                cut_off: Some(playing)
+            }
+        );
+        assert_eq!(order(&r), ["theirs"]);
+        let fates: Vec<Fate> = r
+            .speaker
+            .outlook(&codex)
+            .since_last
+            .into_iter()
+            .map(|r| r.fate)
+            .collect();
+        assert_eq!(fates, [Fate::Withdrawn, Fate::Withdrawn, Fate::Withdrawn]);
+        r.speaker.stop();
+    }
+
+    #[tokio::test]
+    async fn each_reply_says_what_became_of_earlier_lines() {
+        let r = rig(Hold::None, Some("k")).await;
+        let codex = Who::session("1", "Codex", None);
+        let a = queued_id(r.speaker.say(line("first"), &codex).unwrap());
+        r.speaker.wait(a).await;
+        let Said::Queued { since_last, .. } = r.speaker.say(line("second"), &codex).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            since_last,
+            [Report {
+                id: a,
+                fate: Fate::Heard
+            }]
+        );
+        // Told once only.
+        let outlook = r.speaker.outlook(&codex);
+        assert!(outlook.since_last.iter().all(|r| r.id != a));
+    }
+
+    #[tokio::test]
+    async fn the_outlook_shows_your_words_and_only_names_others() {
+        let r = rig(Hold::UntilStopped, Some("k")).await;
+        let codex = Who::session("1", "Codex", Some("web"));
+        let cursor = Who::session("2", "Cursor", Some("api"));
+        let playing = hold_the_floor(&r, &codex).await;
+        r.speaker
+            .say(kind("secret plan", Kind::Question), &cursor)
+            .unwrap();
+        let mine = queued_id(r.speaker.say(line("my next line"), &codex).unwrap());
+
+        let seen = r.speaker.outlook(&codex);
+        let p = seen.playing.as_ref().unwrap();
+        assert!(p.yours);
+        assert_eq!(p.id, Some(playing));
+        assert_eq!(p.text.as_deref(), Some("holding"));
+        assert_eq!(seen.yours.len(), 1);
+        assert_eq!(seen.yours[0].id, mine);
+        assert_eq!(seen.yours[0].text, "my next line");
+        assert_eq!(seen.yours[0].ahead, 2);
+        assert_eq!(
+            seen.others,
+            [Others {
+                who: "Cursor · api".into(),
+                lines: 1,
+                questions: 1
+            }]
+        );
+
+        let theirs = r.speaker.outlook(&cursor);
+        let p = theirs.playing.unwrap();
+        assert!(!p.yours);
+        assert_eq!((p.id, p.text), (None, None));
+        let json = serde_json::to_string(&r.speaker.outlook(&cursor)).unwrap();
+        assert!(!json.contains("my next line") && !json.contains("holding"));
+
+        r.speaker.stop();
+        let after = r.speaker.outlook(&codex);
+        assert_eq!(after.user_stopped_secs_ago, Some(0));
+        assert_eq!(
+            after.since_last,
+            [
+                Report {
+                    id: playing,
+                    fate: Fate::StoppedByUser {
+                        while_playing: true
+                    }
+                },
+                Report {
+                    id: mine,
+                    fate: Fate::StoppedByUser {
+                        while_playing: false
+                    }
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_line_that_names_its_project_is_not_announced() {
+        let r = rig(Hold::None, Some("k")).await;
+        let codex = Who::session("1", "Codex", Some("web"));
+        let cursor = Who::session("2", "Cursor", Some("api"));
+        let a = queued_id(r.speaker.say(line("first"), &codex).unwrap());
+        r.speaker.wait(a).await;
+        let b = queued_id(
+            r.speaker
+                .say(line("The API build passed."), &cursor)
+                .unwrap(),
+        );
+        r.speaker.wait(b).await;
+        let c = queued_id(r.speaker.say(line("third"), &codex).unwrap());
+        r.speaker.wait(c).await;
+        assert_eq!(
+            texts_sent(&requests(&r).await),
+            ["first", "The API build passed.", "Codex, web.", "third"]
         );
     }
 

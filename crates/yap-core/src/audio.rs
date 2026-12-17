@@ -7,7 +7,7 @@
 use std::io::Read;
 use std::num::NonZero;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use tokio::sync::mpsc;
@@ -235,45 +235,111 @@ impl Playback for Discard {
 // ---------- the speakers ----------
 
 /// The default output device, through rodio. The device is opened on first use and kept
-/// open on its own thread.
+/// open on its own thread. When the user switches the output (headphones, a Bluetooth
+/// speaker), the next line opens the new one; a device that failed to open is tried again.
 #[derive(Default)]
 pub struct Speakers {
-    mixer: OnceLock<std::result::Result<rodio::mixer::Mixer, String>>,
+    open: Mutex<Option<Open>>,
+}
+
+struct Open {
+    /// The device it plays on.
+    device: String,
+    mixer: rodio::mixer::Mixer,
+    /// Dropping it closes the device.
+    _keep: std::sync::mpsc::Sender<()>,
+}
+
+/// About 50 ms of audio, as a power of two, within what the device accepts. rodio asks
+/// for 2048 frames at 44.1 kHz, which some Bluetooth speakers refuse (they take at most 1024).
+fn buffer_frames(
+    rate: u32,
+    supported: &rodio::cpal::SupportedBufferSize,
+) -> rodio::cpal::BufferSize {
+    use rodio::cpal::{BufferSize, SupportedBufferSize};
+    let want = (rate / 20).max(1).next_power_of_two();
+    match supported {
+        SupportedBufferSize::Range { min, max } if min <= max => {
+            BufferSize::Fixed(want.clamp(*min, *max))
+        }
+        _ => BufferSize::Default,
+    }
+}
+
+fn device_name(d: &rodio::cpal::Device) -> String {
+    use rodio::cpal::traits::DeviceTrait;
+    d.description()
+        .map(|x| x.name().to_string())
+        .unwrap_or_default()
+}
+
+fn default_device() -> Option<rodio::cpal::Device> {
+    use rodio::cpal::traits::HostTrait;
+    rodio::cpal::default_host().default_output_device()
+}
+
+/// Open `device` on its own thread and keep it open until the returned sender drops.
+fn open(device: rodio::cpal::Device) -> std::result::Result<Open, String> {
+    use rodio::cpal::traits::DeviceTrait;
+    let name = device_name(&device);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (keep, closed) = std::sync::mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("yap-audio".into())
+        .spawn(move || {
+            let config = device.default_output_config().map_err(|e| e.to_string());
+            let sink = config.and_then(|c| {
+                let buffer = buffer_frames(c.sample_rate(), c.buffer_size());
+                rodio::DeviceSinkBuilder::from_device(device)
+                    .map(|b| b.with_buffer_size(buffer))
+                    .and_then(|b| b.open_stream())
+                    .or_else(|_| rodio::DeviceSinkBuilder::open_default_sink())
+                    .map_err(|e| e.to_string())
+            });
+            match sink {
+                Ok(mut sink) => {
+                    sink.log_on_drop(false);
+                    let _ = tx.send(Ok(sink.mixer().clone()));
+                    // Hold the device until `keep` is dropped.
+                    let _ = closed.recv();
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    let mixer = rx.recv().map_err(|e| e.to_string())??;
+    Ok(Open {
+        device: name,
+        mixer,
+        _keep: keep,
+    })
 }
 
 impl Speakers {
-    fn mixer(&self) -> Result<&rodio::mixer::Mixer> {
-        self.mixer
-            .get_or_init(|| {
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::Builder::new()
-                    .name("yap-audio".into())
-                    .spawn(
-                        move || match rodio::DeviceSinkBuilder::open_default_sink() {
-                            Ok(mut sink) => {
-                                sink.log_on_drop(false);
-                                let _ = tx.send(Ok(sink.mixer().clone()));
-                                // Keep the device open for the life of the process.
-                                loop {
-                                    std::thread::park();
-                                }
-                            }
-                            Err(e) => {
-                                let _ = tx.send(Err(e.to_string()));
-                            }
-                        },
-                    )
-                    .map_err(|e| e.to_string())?;
-                rx.recv().map_err(|e| e.to_string())?
-            })
-            .as_ref()
-            .map_err(|e| Error::Audio(e.clone()))
+    fn mixer(&self) -> Result<rodio::mixer::Mixer> {
+        let device = default_device().ok_or_else(|| Error::Audio("no output device".into()))?;
+        let name = device_name(&device);
+        let mut open_now = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(o) = open_now.as_ref()
+            && o.device == name
+        {
+            return Ok(o.mixer.clone());
+        }
+        // Close the old device before opening the new one.
+        *open_now = None;
+        let o = open(device).map_err(Error::Audio)?;
+        tracing::info!(device = %o.device, "audio output opened");
+        let mixer = o.mixer.clone();
+        *open_now = Some(o);
+        Ok(mixer)
     }
 }
 
 impl AudioOut for Speakers {
     fn start(&self) -> Result<Arc<dyn Playback>> {
-        let player = rodio::Player::connect_new(self.mixer()?);
+        let player = rodio::Player::connect_new(&self.mixer()?);
         Ok(Arc::new(RodioPlayback {
             player: Arc::new(player),
             stopped: AtomicBool::new(false),
@@ -331,6 +397,21 @@ impl Playback for RodioPlayback {
 
 #[cfg(test)]
 mod tests {
+    use rodio::cpal::{BufferSize, SupportedBufferSize};
+
+    #[test]
+    fn the_buffer_fits_what_the_device_takes() {
+        let bluetooth = SupportedBufferSize::Range { min: 14, max: 1024 };
+        assert_eq!(buffer_frames(44_100, &bluetooth), BufferSize::Fixed(1024));
+        let built_in = SupportedBufferSize::Range { min: 15, max: 4096 };
+        assert_eq!(buffer_frames(48_000, &built_in), BufferSize::Fixed(4096));
+        assert_eq!(buffer_frames(16_000, &built_in), BufferSize::Fixed(1024));
+        assert_eq!(
+            buffer_frames(48_000, &SupportedBufferSize::Unknown),
+            BufferSize::Default
+        );
+    }
+
     use super::*;
 
     fn collect(format: AudioFormat, bytes: Vec<u8>) -> Vec<(u16, u32, Vec<f32>)> {

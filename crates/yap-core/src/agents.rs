@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::{Error, Result};
 use crate::paths::Paths;
+use crate::skill::TOOLS;
 
 /// Where to look and what to write with.
 #[derive(Debug, Clone)]
@@ -99,15 +100,15 @@ enum Mcp {
     Toml { file: &'static str },
 }
 
-/// How `speak` is allowed to run without a confirmation.
+/// How yap's tools are allowed to run without a confirmation.
 enum Allow {
-    /// A string in a JSON list.
+    /// One string per tool in a JSON list; `{tool}` in `value` is the tool's name.
     JsonList {
         file: &'static str,
         at: &'static [&'static str],
         value: &'static str,
     },
-    /// Codex: `[mcp_servers.yap.tools.speak] approval_mode = "approve"`.
+    /// Codex: `[mcp_servers.yap.tools.<tool>] approval_mode = "approve"`.
     CodexTool,
     /// A file yap owns entirely.
     OwnFile {
@@ -153,11 +154,21 @@ fn copilot(env: &Env) -> Value {
 }
 
 fn kiro(env: &Env) -> Value {
-    json!({ "command": env.command(), "args": ["mcp"], "autoApprove": ["speak"] })
+    json!({ "command": env.command(), "args": ["mcp"], "autoApprove": TOOLS })
 }
 
-const GEMINI_POLICY: &str = "# Written by yap: lets its one tool, speak, run without asking.\n\
-[[rule]]\nmcpName = \"yap\"\ntoolName = \"speak\"\ndecision = \"allow\"\npriority = 200\n";
+const GEMINI_POLICY: &str = "# Written by yap: lets its tools run without asking.\n\
+[[rule]]\nmcpName = \"yap\"\ntoolName = \"speak\"\ndecision = \"allow\"\npriority = 200\n\n\
+[[rule]]\nmcpName = \"yap\"\ntoolName = \"unsay\"\ndecision = \"allow\"\npriority = 200\n\n\
+[[rule]]\nmcpName = \"yap\"\ntoolName = \"voice_status\"\ndecision = \"allow\"\npriority = 200\n";
+
+/// The values a `JsonList` allow adds, one per tool.
+fn allow_values(template: &str) -> Vec<String> {
+    TOOLS
+        .iter()
+        .map(|t| template.replace("{tool}", t))
+        .collect()
+}
 
 const AGENTS: &[Agent] = &[
     Agent {
@@ -169,7 +180,7 @@ const AGENTS: &[Agent] = &[
         allow: &[Allow::JsonList {
             file: ".claude/settings.json",
             at: &["permissions", "allow"],
-            value: "mcp__yap__speak",
+            value: "mcp__yap__{tool}",
         }],
         skills: Skills::Claude,
     },
@@ -210,7 +221,7 @@ const AGENTS: &[Agent] = &[
         allow: &[Allow::JsonList {
             file: ".cursor/permissions.json",
             at: &["mcpAllowlist"],
-            value: "yap:speak",
+            value: "yap:{tool}",
         }],
         skills: Skills::Shared,
     },
@@ -254,7 +265,7 @@ const AGENTS: &[Agent] = &[
         allow: &[Allow::JsonList {
             file: ".gemini/antigravity-cli/settings.json",
             at: &["permissions", "allow"],
-            value: "mcp(yap/speak)",
+            value: "mcp(yap/{tool})",
         }],
         skills: Skills::Shared,
     },
@@ -379,14 +390,18 @@ pub fn connect(env: &Env, id: &str, skill: &str) -> Result<String> {
         match allow {
             Allow::JsonList { file, at, value } => edit_json(&env.path(file), |v| {
                 let list = list_at(v, at);
-                if !list.iter().any(|x| x == value) {
-                    list.push(json!(value));
+                for value in allow_values(value) {
+                    if !list.iter().any(|x| *x == value) {
+                        list.push(json!(value));
+                    }
                 }
             })?,
             Allow::CodexTool => edit_toml(&env.path(".codex/config.toml"), |doc| {
                 let server = table_in(table_in(doc.as_table_mut(), "mcp_servers"), SERVER);
-                let speak = table_in(table_in(server, "tools"), "speak");
-                speak["approval_mode"] = toml_edit::value("approve");
+                let tools = table_in(server, "tools");
+                for tool in TOOLS {
+                    table_in(tools, tool)["approval_mode"] = toml_edit::value("approve");
+                }
             })?,
             Allow::OwnFile { file, contents } => write_file(&env.path(file), contents)?,
         }
@@ -437,7 +452,8 @@ pub fn disconnect(env: &Env, id: &str) -> Result<String> {
                 let (list_key, parents) = at.split_last().expect("a path");
                 remove_at(v, parents, |m| {
                     if let Some(Value::Array(list)) = m.get_mut(*list_key) {
-                        list.retain(|x| x != value);
+                        let values = allow_values(value);
+                        list.retain(|x| !values.iter().any(|v| x == v));
                         if list.is_empty() {
                             m.shift_remove(*list_key);
                         }
@@ -805,7 +821,12 @@ mod tests {
         let s: Value = serde_json::from_str(&read(home, ".claude/settings.json")).unwrap();
         assert_eq!(
             s["permissions"]["allow"],
-            json!(["Bash(ls:*)", "mcp__yap__speak"])
+            json!([
+                "Bash(ls:*)",
+                "mcp__yap__speak",
+                "mcp__yap__unsay",
+                "mcp__yap__voice_status"
+            ])
         );
         let c: Value = serde_json::from_str(&read(home, ".claude.json")).unwrap();
         assert_eq!(c["mcpServers"]["yap"]["args"], json!(["mcp"]));
@@ -813,7 +834,7 @@ mod tests {
         // Connecting twice changes nothing.
         connect(&e, "claude-code", "# skill").unwrap();
         let s: Value = serde_json::from_str(&read(home, ".claude/settings.json")).unwrap();
-        assert_eq!(s["permissions"]["allow"].as_array().unwrap().len(), 2);
+        assert_eq!(s["permissions"]["allow"].as_array().unwrap().len(), 4);
 
         disconnect(&e, "claude-code").unwrap();
         assert_eq!(read(home, ".claude/settings.json"), settings);
@@ -831,7 +852,10 @@ mod tests {
         let e = env(home);
         connect(&e, "kiro", "# skill").unwrap();
         let v: Value = serde_json::from_str(&read(home, ".kiro/settings/mcp.json")).unwrap();
-        assert_eq!(v["mcpServers"]["yap"]["autoApprove"], json!(["speak"]));
+        assert_eq!(
+            v["mcpServers"]["yap"]["autoApprove"],
+            json!(["speak", "unsay", "voice_status"])
+        );
         assert_eq!(v["mcpServers"]["pencil"]["command"], "p");
         disconnect(&e, "kiro").unwrap();
         assert_eq!(read(home, ".kiro/settings/mcp.json"), original);
