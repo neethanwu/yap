@@ -21,7 +21,7 @@ use objc2_foundation::{MainThreadMarker, NSObject, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::CAMediaTimingFunction;
 
 pub const WIDTH: f64 = 300.0;
-const RADIUS: f64 = 22.0;
+const RADIUS: f64 = 20.0;
 /// Gap between the menu bar and the panel.
 const DROP: f64 = 6.0;
 

@@ -6,13 +6,19 @@ const BALL = "M37.3 32.0C37.3 23.1 30.1 16.0 21.3 16.0C12.5 16.0 5.3 23.1 5.3 32
 const ARC1 = "M44.4 45.5C49.3 37.1 49.3 26.8 44.4 18.4C43.6 17.0 41.7 16.5 40.3 17.4C38.8 18.2 38.3 20.0 39.2 21.5C43.0 27.9 43.0 36.0 39.2 42.4C38.3 43.9 38.8 45.7 40.3 46.6C41.7 47.4 43.6 46.9 44.4 45.5Z";
 const ARC2 = "M56.5 45.0C59.6 36.6 59.6 27.3 56.5 18.9C55.9 17.3 54.2 16.5 52.6 17.1C51.1 17.7 50.3 19.4 50.8 21.0C53.5 28.1 53.5 35.8 50.8 42.9C50.3 44.5 51.1 46.2 52.6 46.8C54.2 47.4 55.9 46.6 56.5 45.0Z";
 
+// Lucide's rounded strokes, drawn on its 24 grid and shown at 16.
 const ICONS = {
-  service: '<path d="M2 6.5v3M5 4v8M8 2v12M11 4.5v7M14 6.5v3"/>',
-  voice: '<rect x="5.5" y="1.75" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/>',
-  model: '<path d="M8 1.75l5.5 3.1v6.3L8 14.25l-5.5-3.1v-6.3z"/><path d="M2.5 4.85L8 8l5.5-3.15M8 8v6.25"/>',
-  often: '<circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V8l2.5 1.5"/>',
-  lower: '<path d="M2.25 6h2.5L8 3.25v9.5L4.75 10h-2.5z"/><path d="M10.75 6.75l1.75 1.75 1.75-1.75"/>',
+  service: '<path d="M2 10v3M6 6v11M10 3v18M14 8v7M18 5v13M22 10v3"/>',
+  voice: '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>',
+  model: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="M3.3 7L12 12l8.7-5M12 22V12"/>',
+  often: '<circle cx="12" cy="12" r="9.5"/><path d="M12 7v5l3.5 2"/>',
+  settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  updates: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>',
+  quit: '<path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+  lower: '<path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5Z"/><path d="M16 9a5 5 0 0 1 0 6"/>',
 };
+// Every row of the main view carries an icon, so all labels share one edge.
+const glyph = (name) => `<svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 const CHEVRON = '<svg class="chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6L4.5 9.5"/></svg>';
 const BACK = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5L4 6L7.5 9.5"/></svg>';
 const CHECK = '<svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>';
@@ -81,7 +87,7 @@ async function fetchLists(force) {
 // ---- Views ----------------------------------------------------------------------------
 
 function mark(speaking) {
-  return `<svg class="mark${speaking ? " speaking" : ""}" width="22" height="18" viewBox="4 10 56 44" aria-hidden="true">
+  return `<svg class="mark${speaking ? " speaking" : ""}" width="40" height="32" viewBox="5 14 54 36" aria-hidden="true">
     <path class="ball" d="${BALL}"/><path class="arc1" d="${ARC1}"/><path class="arc2" d="${ARC2}"/></svg>`;
 }
 
@@ -96,13 +102,13 @@ function status() {
   }
   const sound = s?.sound !== false;
   let title = "Ready", sub = `${agentsOn()} agent${agentsOn() === 1 ? "" : "s"} can speak`, trouble = false;
-  if (!sound) { title = "Sound off"; sub = "Agents stay quiet until it's back on"; }
+  if (!sound) { title = "Sound off"; sub = "Agents stay quiet"; }
   else if (s?.settings_error) { title = "Settings need a look"; sub = "Open settings to fix them"; trouble = true; }
   else if (service().key?.check?.works === false) { title = "Key doesn't work"; sub = `${name(provider())} turned it down`; trouble = true; }
   else if (ui.failed) { title = "Last line didn't play"; sub = ui.failed; trouble = true; }
   else if (!keyed(provider())) { title = "No key yet"; sub = `Add a ${name(provider())} key to start`; }
   else if (!agentsOn()) { title = "No agents on"; sub = "Turn one on in settings"; }
-  return `<section class="status${sound ? "" : " silent"}${trouble ? " trouble" : ""}">
+  return `<section class="status${!sound ? " silent" : trouble ? " trouble" : " on"}">
     <span class="badge">${mark(false)}</span>
     <span class="what"><b>${esc(title)}</b><small>${esc(sub)}</small></span>
     <button class="toggle" role="switch" aria-checked="${sound}" aria-label="Sound" title="Sound" data-do="sound"><i></i></button>
@@ -115,7 +121,7 @@ function name(p) {
 
 function row(icon, label, detail, to) {
   return `<button class="row" data-go="${to}">
-    <svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">${ICONS[icon]}</svg>
+    <svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">${ICONS[icon]}</svg>
     <span class="label">${label}</span><span class="aside">${esc(detail)}</span>${CHEVRON}</button>`;
 }
 
@@ -133,14 +139,14 @@ function main() {
       ${row("model", "Model", service().model_name || "", "model")}
       ${row("often", "How often", often, "often")}
       <button class="row" role="switch" aria-checked="${!!s?.lower_others}" data-do="lower">
-        <svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">${ICONS.lower}</svg>
+        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">${ICONS.lower}</svg>
         <span class="label">Lower other sounds</span><span class="toggle"><i></i></span></button>
     </nav>
     <hr>
     <nav class="rows">
-      <button class="row plain" data-do="settings"><span class="label">Open settings…</span></button>
-      <button class="row plain" data-do="updates"><span class="label">Check for updates</span>${updates || `<kbd>${esc(s?.version || "")}</kbd>`}</button>
-      <button class="row plain" data-do="quit"><span class="label">Quit yap</span></button>
+      <button class="row plain" data-do="settings">${glyph("settings")}<span class="label">Open settings…</span></button>
+      <button class="row plain" data-do="updates">${glyph("updates")}<span class="label">Check for updates</span>${updates || `<kbd>${esc(s?.version || "")}</kbd>`}</button>
+      <button class="row plain" data-do="quit">${glyph("quit")}<span class="label">Quit yap</span></button>
     </nav>`;
 }
 

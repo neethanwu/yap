@@ -10,8 +10,8 @@ use std::rc::Rc;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{AnyThread, MainThreadOnly, define_class, msg_send, sel};
+use objc2::runtime::{AnyObject, AnyProtocol, Bool, ProtocolObject, Sel};
+use objc2::{AnyThread, ClassType, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSApplication,
     NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSEvent,
@@ -156,6 +156,23 @@ define_class!(
         #[unsafe(method(statusClicked:))]
         fn status_clicked(&self, _sender: Option<&AnyObject>) {
             with_app(|a| a.status_clicked());
+        }
+
+        // NSStatusItemExpandedInterfaceDelegate, macOS 27: the icon was clicked (or
+        // reached from the keyboard) and the menu bar now shows it as open.
+        #[unsafe(method(statusItem:didBeginExpandedInterfaceSession:))]
+        fn session_began(&self, _item: &NSStatusItem, _session: &AnyObject) {
+            with_app(|a| a.open_panel());
+        }
+
+        // The menu bar ended it: the icon clicked again, another menu opened, or our
+        // own cancel. Closing calls cancel again, so let this call return first.
+        #[unsafe(method(statusItemDidEndExpandedInterfaceSession:animated:))]
+        fn session_ended(&self, _item: &NSStatusItem, _animated: Bool) {
+            on_main(|a| {
+                a.close_menu();
+                a.close_welcome();
+            });
         }
     }
 
@@ -360,7 +377,7 @@ struct App {
 
 struct Icons {
     ready: Retained<NSImage>,
-    speaking: [Retained<NSImage>; 3],
+    speaking: Vec<Retained<NSImage>>,
     off: Retained<NSImage>,
     trouble: Retained<NSImage>,
 }
@@ -379,20 +396,23 @@ impl App {
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         let icons = Icons {
             ready: image(icon::ready()),
-            speaking: [
-                image(icon::speaking(0)),
-                image(icon::speaking(1)),
-                image(icon::speaking(2)),
-            ],
+            speaking: (0..icon::FRAMES)
+                .map(|f| image(icon::speaking(f)))
+                .collect(),
             off: image(icon::off()),
             trouble: image(icon::trouble()),
         };
         if let Some(button) = item.button(mtm) {
             button.setImage(Some(&icons.ready));
             button.setToolTip(Some(&NSString::from_str("yap")));
-            unsafe {
-                button.setTarget(Some(&target));
-                button.setAction(Some(sel!(statusClicked:)));
+            // From macOS 27 the menu bar opens and closes our panels itself, as it does
+            // a menu, and only then lights the icon: `highlight(true)` no longer shows.
+            // Before 27, the click is ours.
+            if !expanded_interface(&item, &target) {
+                unsafe {
+                    button.setTarget(Some(&target));
+                    button.setAction(Some(sel!(statusClicked:)));
+                }
             }
         }
         Rc::new(Self {
@@ -475,7 +495,11 @@ impl App {
                 self.ui.borrow_mut().frame = 0;
                 let block = RcBlock::new(|_t: NonNull<NSTimer>| with_app(|a| a.tick()));
                 let timer = unsafe {
-                    NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.26, true, &block)
+                    NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                        icon::FRAME_SECS,
+                        true,
+                        &block,
+                    )
                 };
                 // Keep playing while the menu is open.
                 unsafe {
@@ -505,7 +529,7 @@ impl App {
         let frame = {
             let mut ui = self.ui.borrow_mut();
             let f = ui.frame;
-            ui.frame = (f + 1) % 3;
+            ui.frame = (f + 1) % icon::FRAMES;
             f
         };
         if let Some(button) = self.item.button(self.mtm) {
@@ -516,6 +540,39 @@ impl App {
     // ---- Panels ------------------------------------------------------------------------
 
     /// The icon opens the menu once yap is set up, and the checklist until then.
+    /// The menu bar opened the icon (macOS 27): the menu once set up, else the checklist.
+    fn open_panel(self: &Rc<Self>) {
+        if self.ui.borrow().set_up() {
+            self.close_welcome();
+            if !self.menu_shown() {
+                self.toggle_menu();
+            }
+        } else {
+            self.close_menu();
+            if !self.welcome.borrow().as_ref().is_some_and(Panel::is_shown) {
+                self.toggle_welcome();
+            }
+        }
+    }
+
+    fn menu_shown(&self) -> bool {
+        self.menu
+            .borrow()
+            .as_ref()
+            .is_some_and(|(p, _)| p.is_shown())
+    }
+
+    /// A panel closed some other way: tell the menu bar, so the icon goes dark.
+    fn end_session(&self) {
+        if self.item.respondsToSelector(sel!(expandedInterfaceSession)) {
+            let session: Option<Retained<AnyObject>> =
+                unsafe { msg_send![&*self.item, expandedInterfaceSession] };
+            if let Some(session) = session {
+                let _: () = unsafe { msg_send![&*session, cancel] };
+            }
+        }
+    }
+
     fn status_clicked(self: &Rc<Self>) {
         if self.ui.borrow().set_up() {
             self.close_welcome();
@@ -566,7 +623,10 @@ impl App {
             let js = NSString::from_str("window.yapShown && yapShown()");
             unsafe { web.evaluateJavaScript_completionHandler(&js, None) };
             p.show(&button, || on_main(|app| app.close_menu()));
+            // The button drops its highlight as the click ends, and again as the
+            // panel takes the keyboard; light it after both.
             on_main(|app| app.relight());
+            after(0.1, |app| app.relight());
         }
     }
 
@@ -581,8 +641,9 @@ impl App {
     }
 
     fn close_menu(&self) {
-        if let Some((p, _)) = self.menu.borrow().as_ref() {
-            p.close();
+        let closed = self.menu.borrow().as_ref().is_some_and(|(p, _)| p.close());
+        if closed {
+            self.end_session();
         }
     }
 
@@ -630,6 +691,7 @@ impl App {
     fn close_welcome(&self) -> bool {
         let closed = self.welcome.borrow().as_ref().is_some_and(Panel::close);
         if closed {
+            self.end_session();
             self.client
                 .post("/api/settings", json!({ "welcomed": true }));
         }
@@ -655,6 +717,7 @@ impl App {
             });
         }
         on_main(|app| app.relight());
+        after(0.1, |app| app.relight());
     }
 
     /// A command from the welcome page: `settings`, `settings?at=key`, `close`.
@@ -821,4 +884,25 @@ fn add_login_item() {
         Ok(()) => tracing::info!("added yap to Login Items"),
         Err(e) => tracing::warn!("couldn't add yap to Login Items: {e}"),
     }
+}
+
+/// On macOS 27 and later, hand the icon's clicks to the menu bar's expanded interface
+/// sessions, with `target` as their delegate. Returns whether it could.
+fn expanded_interface(item: &NSStatusItem, target: &Target) -> bool {
+    if !item.respondsToSelector(sel!(setExpandedInterfaceDelegate:)) {
+        return false;
+    }
+    let Some(protocol) = AnyProtocol::get(c"NSStatusItemExpandedInterfaceDelegate") else {
+        return false;
+    };
+    // Target answers both of the protocol's methods (see `define_class!` above); say so,
+    // since AppKit may check before calling.
+    unsafe {
+        objc2::ffi::class_addProtocol(
+            std::ptr::from_ref(Target::class()).cast_mut(),
+            std::ptr::from_ref(protocol),
+        );
+        let _: () = msg_send![item, setExpandedInterfaceDelegate: target];
+    }
+    true
 }

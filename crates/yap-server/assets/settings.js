@@ -31,7 +31,7 @@ function svg(markup) {
 
 /** Replace an element's children. */
 function fill(el, ...children) {
-  el.replaceChildren(...children.flat().filter((c) => c != null && c !== false));
+  el.replaceChildren(...children.flat(Infinity).filter((c) => c != null && c !== false));
 }
 
 /**
@@ -113,6 +113,12 @@ const icon = {
     svg(`<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M10 6A4 4 0 1 1 8.8 3.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M9.2 1.2V3.6H6.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`),
   search: () =>
     svg(`<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="#62666E" stroke-width="1.6"/><path d="M10.5 10.5L13.5 13.5" stroke="#62666E" stroke-width="1.6" stroke-linecap="round"/></svg>`),
+  copy: () =>
+    svg(`<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M4 16c-1.1 0-2-.9-2-2V5c0-1.1.9-2 2-2h9c1.1 0 2 .9 2 2"/></svg>`),
+  tick: () =>
+    svg(`<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12L9 17L20 6"/></svg>`),
+  x: () =>
+    svg(`<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 3.5l5 5M8.5 3.5l-5 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`),
   close: () =>
     svg(`<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3L11 11M11 3L3 11" stroke="#0E1015" stroke-width="1.6" stroke-linecap="round"/></svg>`),
   /** The speaking ball with its arcs. */
@@ -185,19 +191,201 @@ function claim(id, voice) {
   previews.set(id, voice);
 }
 
+// ---- Dropdowns -------------------------------------------------------------------------
+
+/**
+ * One dropdown open at a time, after Fluid Functionalism's: the popup lies over the page
+ * under its trigger, its rows share one gliding hover (fluid.js), the chosen row reads
+ * semibold with a check, and a pick stays on screen a beat so the check is seen moving.
+ * Escape, a click elsewhere, a scroll or a resize close it.
+ *
+ * spec: { key, items: [{ value, label, note, group }] or a function giving them,
+ *         value (or a function), onPick(value, item), onOpen(), foot(), width, align,
+ *         class, label, title, disabled }
+ */
+const drop = { key: null, spec: null, el: null };
+const valueOf = (spec) => (typeof spec.value === "function" ? spec.value() : spec.value);
+
+function dropdown(spec, ...children) {
+  const open = drop.key === spec.key;
+  return h("button", {
+    class: `${spec.class || ""}${open ? " open" : ""}`,
+    type: "button",
+    "data-drop": spec.key,
+    "aria-haspopup": "menu",
+    "aria-expanded": String(open),
+    "aria-label": spec.label,
+    title: spec.title,
+    disabled: spec.disabled,
+    onclick: (e) => {
+      e.stopPropagation();
+      if (drop.key === spec.key) closeDrop();
+      else openDrop(spec, e.detail === 0);
+    },
+    onkeydown: (e) => {
+      if (e.key === "ArrowDown" && drop.key !== spec.key) {
+        e.preventDefault();
+        openDrop(spec, true);
+      }
+    },
+  }, children);
+}
+
+const dropTrigger = () => drop.key && document.querySelector(`[data-drop="${CSS.escape(drop.key)}"]`);
+
+function openDrop(spec, byKeyboard) {
+  closeDrop(true);
+  drop.key = spec.key;
+  drop.spec = spec;
+  drop.el = h("div", { class: "menu drop", role: "menu", onclick: (e) => e.stopPropagation(), onkeydown: dropKeys });
+  const t = dropTrigger();
+  t?.classList.add("open");
+  t?.setAttribute("aria-expanded", "true");
+  spec.onOpen?.();
+  drawDrop();
+  document.body.append(drop.el);
+  placeDrop();
+  const start = drop.el.querySelector(".menu-item.on") || drop.el.querySelector(".menu-item");
+  if (byKeyboard && start) {
+    start.focus();
+    fluid.light(start, "appear");
+  }
+}
+
+/** Draw the rows again: a list that arrived, or a pick. */
+function drawDrop() {
+  const { spec, el } = drop;
+  if (!el) return;
+  const items = typeof spec.items === "function" ? spec.items() : spec.items;
+  const value = valueOf(spec);
+  let group;
+  const rows = [];
+  for (const it of items || []) {
+    if (it.group && it.group !== group) {
+      group = it.group;
+      rows.push(h("div", { class: "menu-label" }, group));
+    }
+    const on = it.value === value;
+    rows.push(h("button", {
+      class: `menu-item${on ? " on" : ""}`,
+      type: "button",
+      role: "menuitemradio",
+      "aria-checked": String(on),
+      tabindex: "-1",
+      onclick: () => pickDrop(it),
+    },
+      h("span", { class: "value ellipsis" }, it.label),
+      it.note && h("span", { class: "note ellipsis" }, it.note),
+      h("span", { class: "check" }, on && icon.check(16)),
+    ));
+  }
+  if (!items) rows.push(h("div", { class: "menu-label" }, "Loading…"));
+  fill(el, rows, spec.foot?.());
+}
+
+function placeDrop() {
+  const { el, spec } = drop;
+  const t = dropTrigger();
+  if (!el || !t) return;
+  const r = t.getBoundingClientRect();
+  el.style.minWidth = `${Math.max(r.width, 180)}px`;
+  if (spec.width) el.style.width = `${spec.width}px`;
+  const room = innerHeight - r.bottom - 14;
+  const up = room < 220 && r.top > room;
+  el.style.maxHeight = `${Math.min(420, up ? r.top - 14 : room)}px`;
+  const w = el.offsetWidth;
+  const left = spec.align === "right" ? r.right - w : r.left;
+  el.style.left = `${Math.round(Math.min(Math.max(8, left), innerWidth - w - 8))}px`;
+  el.style.top = up ? `${Math.round(r.top - 6 - el.offsetHeight)}px` : `${Math.round(r.bottom + 6)}px`;
+  el.classList.toggle("up", up);
+}
+
+function pickDrop(it) {
+  const spec = drop.spec;
+  spec.value = it.value;
+  drawDrop();
+  spec.onPick(it.value, it);
+  setTimeout(() => drop.spec === spec && closeDrop(), 180);
+}
+
+function closeDrop(instant) {
+  const { el } = drop;
+  if (!el) return;
+  const t = dropTrigger();
+  t?.classList.remove("open");
+  t?.setAttribute("aria-expanded", "false");
+  if (el.contains(document.activeElement)) t?.focus({ preventScroll: true });
+  drop.key = drop.spec = drop.el = null;
+  if (instant) return el.remove();
+  el.classList.add("closing");
+  setTimeout(() => el.remove(), 60);
+}
+
+/** In a menu the lit row is the focus: arrows move both. */
+function dropKeys(e) {
+  const rows = [...drop.el.querySelectorAll(".menu-item")];
+  const at = rows.indexOf(document.activeElement);
+  let to = null;
+  if (e.key === "ArrowDown") to = rows[Math.min(at + 1, rows.length - 1)];
+  else if (e.key === "ArrowUp") to = rows[Math.max(at - 1, 0)];
+  else if (e.key === "Home") to = rows[0];
+  else if (e.key === "End") to = rows[rows.length - 1];
+  else if (e.key === "Tab") closeDrop();
+  if (to) {
+    e.preventDefault();
+    to.focus();
+    fluid.light(to);
+  }
+}
+
+document.addEventListener("click", () => closeDrop());
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && drop.el) {
+    e.stopImmediatePropagation();
+    closeDrop();
+  }
+}, true);
+addEventListener("resize", () => closeDrop(true));
+document.addEventListener("scroll", (e) => {
+  if (drop.el && !drop.el.contains(e.target)) closeDrop(true);
+}, true);
+
+/** "bytedance-seed/seed-tts-3-0" → "Seed TTS 3.0": a model yap has no name for yet. */
+function modelName(id) {
+  const words = id.split("/").pop().split("-");
+  const out = [];
+  for (const w of words) {
+    const prev = out[out.length - 1];
+    if (/^\d+$/.test(w) && prev && /^\d+(\.\d+)*$/.test(prev)) out[out.length - 1] = `${prev}.${w}`;
+    else if (/^(tts|ai|v\d.*)$/i.test(w)) out.push(/^v\d/i.test(w) ? w.toLowerCase() : w.toUpperCase());
+    else out.push(w.charAt(0).toUpperCase() + w.slice(1));
+  }
+  return out.join(" ");
+}
+
+/** A service's models as dropdown rows: yap's own picks, then the ones not tried yet. */
+function modelItems(p) {
+  const listed = ui.models[p];
+  if (!listed) return null;
+  return listed.items.map((m) => m.new
+    ? { value: m.id, label: modelName(m.id), note: p === "openrouter" ? m.id.split("/")[0] : null, group: "Not tried with yap yet" }
+    : { value: m.id, label: m.name, note: m.note?.split(" · ")[0] });
+}
+
 const ui = {
   viewing: null, // the service shown in the detail panel
   editingKey: false,
   savingKey: false,
   keyMessage: null, // { text, problem }
-  menuOpen: false,
   models: {}, // provider → Listed<Model>
+  modelsAsked: new Set(),
   modelsLoading: false,
   mine: {}, // provider → Listed<Voice>
   busyAgents: new Set(),
   playing: null, // voice id being previewed
   tryText: TRY_LINE,
-  serviceMenu: false,
+  modelVoices: {}, // OpenRouter model → its voices, for models not in use
+  shortlist: {}, // provider → the ids under "Also in your library", in order
   naming: new Set(), // services whose voice name was asked for
   skill: "",
 };
@@ -249,6 +437,7 @@ async function loadModels(p, fresh = false) {
   }
   ui.modelsLoading = false;
   renderDetail();
+  drawDrop();
 }
 
 // The skill is hard-wrapped for terminals. Here the column decides: join each wrapped
@@ -271,27 +460,10 @@ async function loadSkill() {
   try {
     ui.skill = (await api("GET", "/api/skill")).skill;
     $("skill").textContent = unwrap(ui.skill);
-    foldSkill();
   } catch {}
 }
 
-/** Long skills fold to a few lines; "Show all" opens them in place. */
-function foldSkill() {
-  const box = $("skill").parentElement;
-  const open = box.classList.contains("open");
-  const folds = open || $("skill").scrollHeight > $("skill").clientHeight + 1;
-  box.classList.toggle("folds", folds && !open);
-  $("skill-more").hidden = !folds;
-}
-$("skill-more").addEventListener("click", (e) => {
-  const box = $("skill").parentElement;
-  const open = box.classList.toggle("open");
-  e.target.textContent = open ? "Show less" : "Show all";
-  e.target.setAttribute("aria-expanded", String(open));
-  if (!open) box.closest(".skill").scrollIntoView({ block: "nearest" });
-  foldSkill();
-});
-addEventListener("resize", () => $("skill").textContent && foldSkill());
+
 
 // ---- Voice card ------------------------------------------------------------------------
 
@@ -350,42 +522,58 @@ const renderVoice = keepFocus(function () {
       api("POST", "/api/voices/name", { provider: p }).catch(() => {});
     }
     const about = info ? [tone(info.description), info.accent].filter(Boolean).join(" · ") : "";
-    const others = (ui.mine[p]?.items || []).filter((v) => v.id !== s.voice).slice(0, 3);
+    const others = shortlist(p, s.voice);
+    if (!ui.models[p] && !ui.modelsAsked.has(p)) {
+      ui.modelsAsked.add(p);
+      loadModels(p);
+    }
     body = h("div", { class: "body-row" },
       h("div", { class: "current" },
+        // The service it speaks through, then the voice, then what tunes it.
+        dropdown({
+          key: "card-service",
+          class: "service-pick",
+          label: "Speech service",
+          width: 280,
+          items: serviceItems,
+          value: p,
+          onPick: pickService,
+        }, s.name, icon.chevron()),
         h("div", {},
           h("div", { class: "voice-name ellipsis" }, info?.name || s.voice_name || "Your voice"),
-          about && h("div", { class: "voice-about" }, about),
+          // Always a line here, so switching services never moves the rows below.
+          h("div", { class: "voice-about ellipsis" }, about || (info ? `In your ${s.name} library` : `From ${s.name}`)),
         ),
         h("div", { class: "chips" },
-          h("span", { class: "service-pick" },
-            h("button", {
-              class: "chip",
-              type: "button",
-              "aria-haspopup": "menu",
-              "aria-expanded": String(ui.serviceMenu),
-              title: "Switch service",
-              onclick: (e) => {
-                e.stopPropagation();
-                ui.serviceMenu = !ui.serviceMenu;
-                renderVoice();
-              },
-            }, s.name, icon.chevron()),
-            ui.serviceMenu && serviceMenu(),
-          ),
-          h("span", { class: "chip" }, s.model_name || s.model),
-          h("span", { class: "chip" }, speedLabel(state.speed)),
+          dropdown({
+            key: "card-model",
+            class: "chip tune",
+            label: "Model",
+            width: 300,
+            items: () => modelItems(p),
+            value: s.model,
+            onPick: (model) => change({ service: p, model }),
+          }, h("span", { class: "what" }, "Model"), h("span", { class: "ellipsis" }, s.model_name || modelName(s.model || "")), icon.chevron()),
+          dropdown({
+            key: "card-speed",
+            class: "chip tune",
+            label: "Speed",
+            items: SPEEDS.map((sp) => ({ value: sp, label: speedLabel(sp), note: sp === 1 ? "As recorded" : null })),
+            value: state.speed,
+            onPick: (speed) => change({ speed }),
+          }, h("span", { class: "what" }, "Speed"), speedLabel(state.speed), icon.chevron()),
         ),
       ),
       others.length > 0 && h("div", { class: "others" },
         h("div", { class: "label" }, "Also in your library"),
+        // The row picks the voice; the play mark at its start plays it.
         others.map((v) => h("div", { class: `other${ui.playing === v.id ? " playing" : ""}` },
-          h("button", { class: "hear", type: "button", title: `Hear ${v.name}`, onclick: () => preview(v) },
-            ui.playing === v.id ? icon.live(16, 13, "#fff", "#FFFFFF80") : icon.play16(),
+          h("button", { class: "hear", type: "button", "aria-label": `Hear ${v.name}`, onclick: () => preview(v) },
+            ui.playing === v.id ? icon.live(16, 13, "#fff", "#FFFFFF80") : icon.play16()),
+          h("button", { class: "choose", type: "button", "aria-label": `Use ${v.name}`, onclick: () => useOther(v) },
             h("span", { class: "name ellipsis" }, v.name),
             h("span", { class: "about ellipsis" }, short(tone(v.description))),
           ),
-          h("button", { class: "use", type: "button", onclick: () => useOther(v) }, "Use"),
         )),
       ),
     );
@@ -420,35 +608,51 @@ const renderVoice = keepFocus(function () {
   fill(el, top, body, bottom);
 });
 
-/** The voice card's service menu: each service with the voice it would use. */
-function serviceMenu() {
-  return h("div", { class: "menu", role: "menu", onclick: (e) => e.stopPropagation() },
-    PROVIDER_ORDER.filter((id) => state.services[id]).map((id) => {
-      const s = service(id);
-      const keyed = hasKey(id);
-      const on = id === provider();
-      return h("button", {
-        class: `menu-item${on ? " on" : ""}`,
-        type: "button",
-        role: "menuitemradio",
-        "aria-checked": String(on),
-        onclick: () => {
-          ui.serviceMenu = false;
-          if (!keyed) goTo(`#key-${id}`);
-          else if (!s.voice) openPanel(id);
-          else if (!on) change({ provider: id });
-          else renderVoice();
-        },
-      },
-        h("span", { class: "value ellipsis" }, s.name),
-        h("span", { class: "note" }, !keyed ? "Add a key" : voiceInfo(id, s.voice)?.name || s.voice_name || (id === "openrouter" && s.voice) || (s.voice ? "" : "Pick a voice")),
-        h("span", { class: "check" }, on && icon.check()),
-      );
-    }));
+/** The voice card's services, each with the voice it would use. */
+function serviceItems() {
+  return PROVIDER_ORDER.filter((id) => state.services[id]).map((id) => {
+    const s = service(id);
+    return {
+      value: id,
+      label: s.name,
+      note: !hasKey(id) ? "Add a key"
+        : voiceInfo(id, s.voice)?.name || s.voice_name || (id === "openrouter" && s.voice) || (s.voice ? "" : "Pick a voice"),
+    };
+  });
+}
+
+function pickService(id) {
+  const s = service(id);
+  if (!hasKey(id)) goTo(`#key-${id}`);
+  else if (!s.voice) openPanel(id);
+  else if (id !== provider()) change({ provider: id });
+}
+
+/**
+ * Three other voices from the account. The list keeps its order: picking one puts
+ * the voice it replaces in its place, so nothing jumps under the pointer.
+ */
+function shortlist(p, current) {
+  const items = ui.mine[p]?.items || [];
+  const byId = new Map(items.map((v) => [v.id, v]));
+  let ids = (ui.shortlist[p] || []).filter((id) => byId.has(id) && id !== current);
+  if (ids.length < 3) {
+    for (const v of items) {
+      if (ids.length >= 3) break;
+      if (v.id !== current && !ids.includes(v.id)) ids.push(v.id);
+    }
+  }
+  ui.shortlist[p] = ids;
+  return ids.map((id) => byId.get(id));
 }
 
 /** Switch to a voice from the short list, at the current speed. */
 async function useOther(v) {
+  const p = provider();
+  const list = ui.shortlist[p] || [];
+  const before = service(p).voice;
+  // The voice in use takes the picked one's place.
+  if (before && list.includes(v.id)) list[list.indexOf(v.id)] = before;
   try {
     state = await api("POST", "/api/voices/use", { provider: provider(), voice: v, speed: state.speed });
     renderAll();
@@ -468,7 +672,7 @@ async function sayIt() {
   asked.push("");
   try {
     const said = await api("POST", "/api/preview", { text });
-    if (said.status === "sound_off") toast("Sound is off. Turn it on from the menu bar.");
+    if (said.status === "sound_off") toast("Sound is off. Turn it on above.");
     else claim(said.id, "");
   } catch (e) {
     toast(e.message);
@@ -497,7 +701,7 @@ async function preview(v, p = provider()) {
       speed: panel.open ? panel.speed : undefined,
     });
     if (said.status === "sound_off") {
-      toast("Sound is off. Turn it on from the menu bar.");
+      toast("Sound is off. Turn it on above.");
       ui.playing = null;
     } else {
       claim(said.id, v.id);
@@ -664,7 +868,6 @@ function viewProvider(p) {
   ui.viewing = p;
   ui.editingKey = false;
   ui.keyMessage = null;
-  ui.menuOpen = false;
   if (hasKey(p) && p !== provider()) change({ provider: p });
   if (!ui.models[p]) loadModels(p);
   if (!ui.mine[p]) loadMine(p);
@@ -740,27 +943,26 @@ const renderDetail = keepFocus(function () {
   const models = ui.models[p];
   const current = models?.items?.find((m) => m.id === s.model);
   const note = current?.note?.split(" · ")[0] || "";
-  const modelBox = h("button", {
-    class: `box${ui.menuOpen ? " open" : ""}`,
-    type: "button",
+  const modelBox = dropdown({
+    key: `detail-model-${p}`,
+    class: "box",
+    label: "Model",
     disabled: !key.saved,
-    "aria-haspopup": "listbox",
-    "aria-expanded": String(ui.menuOpen),
-    onclick: (e) => {
-      e.stopPropagation();
-      ui.menuOpen = !ui.menuOpen;
-      if (ui.menuOpen && !models) loadModels(p);
-      renderDetail();
-    },
+    items: () => modelItems(p),
+    value: s.model,
+    onOpen: () => !ui.models[p] && loadModels(p),
+    onPick: (model) => change({ service: p, model }),
+    foot: () => ui.models[p] && h("div", { class: `source${ui.modelsLoading ? " loading" : ""}` },
+      h("button", { type: "button", title: "Ask again", onclick: () => loadModels(p, true) },
+        icon.refresh(), sourceText(ui.models[p], s.name))),
   },
-    h("span", { class: "value ellipsis" }, s.model_name || s.model),
+    h("span", { class: "value ellipsis" }, s.model_name || modelName(s.model || "")),
     note && h("span", { class: "note" }, note),
     icon.chevron(),
   );
   const modelField = h("div", { class: "field" },
     h("div", { class: "label" }, h("span", {}, "Model")),
     modelBox,
-    ui.menuOpen && modelMenu(p, s, models),
   );
 
   fill($("detail"), keyField, modelField);
@@ -770,38 +972,6 @@ const renderDetail = keepFocus(function () {
   }
 });
 
-function modelMenu(p, s, models) {
-  const items = models?.items || [];
-  const known = items.filter((m) => !m.new);
-  const fresh = items.filter((m) => m.new);
-  const item = (m) => h("button", {
-    class: `menu-item${m.id === s.model ? " on" : ""}${m.new ? " new" : ""}`,
-    type: "button",
-    role: "option",
-    "aria-selected": String(m.id === s.model),
-    onclick: () => {
-      ui.menuOpen = false;
-      change({ service: p, model: m.id });
-    },
-  },
-    h("span", { class: `value ellipsis${m.new ? " mono" : ""}` }, m.name),
-    h("span", { class: "note" }, m.new ? "Not tried with yap yet" : m.note || ""),
-    h("span", { class: "check" }, m.id === s.model && icon.check()),
-  );
-  return h("div", { class: "menu", role: "listbox", onclick: (e) => e.stopPropagation() },
-    !models && h("div", { class: "menu-item" }, h("span", { class: "value faint" }, "Loading models…")),
-    known.map(item),
-    fresh.length > 0 && h("div", { class: "menu-group" },
-      h("div", { class: "label" }, `New from ${s.name}`),
-      fresh.map(item),
-    ),
-    models && h("div", { class: `source${ui.modelsLoading ? " loading" : ""}` },
-      h("button", { type: "button", title: "Ask again", onclick: () => loadModels(p, true) },
-        icon.refresh(), sourceText(models, s.name)),
-    ),
-  );
-}
-
 function sourceText(listed, name) {
   switch (listed.source) {
     case "live": return `Live from ${name} · updated just now`;
@@ -810,17 +980,6 @@ function sourceText(listed, name) {
     default: return `yap's own list · couldn't reach ${name}`;
   }
 }
-
-document.addEventListener("click", () => {
-  if (ui.menuOpen) {
-    ui.menuOpen = false;
-    renderDetail();
-  }
-  if (ui.serviceMenu) {
-    ui.serviceMenu = false;
-    renderVoice();
-  }
-});
 
 async function saveKey() {
   const p = ui.viewing || provider();
@@ -862,30 +1021,36 @@ async function removeKey() {
 // model's); "Discover" browses the service's library by order and filters, so nobody
 // has to guess what to search for.
 
-const SORTS = [["official", "Official"], ["trending", "Trending"], ["popular", "Popular"], ["newest", "Newest"]];
+const SORTS = [["official", "Official"], ["trending", "Trending"], ["popular", "Most used"], ["newest", "Newest"]];
+// [what the chip says while unset, options]
 const PICKS = {
-  gender: ["Any gender", [["female", "Female"], ["male", "Male"], ["neutral", "Neutral"]]],
-  age: ["Any age", [["young", "Young"], ["middle_aged", "Middle aged"], ["old", "Old"]]],
-  language: ["Any language", [["en", "English"], ["zh", "Chinese"], ["ja", "Japanese"], ["ko", "Korean"],
+  gender: ["Gender", [["female", "Female"], ["male", "Male"], ["neutral", "Neutral"]]],
+  age: ["Age", [["young", "Young"], ["middle_aged", "Middle aged"], ["old", "Old"]]],
+  language: ["Language", [["en", "English"], ["zh", "Chinese"], ["ja", "Japanese"], ["ko", "Korean"],
     ["es", "Spanish"], ["fr", "French"], ["de", "German"], ["pt", "Portuguese"], ["it", "Italian"],
     ["hi", "Hindi"], ["ru", "Russian"], ["ar", "Arabic"]]],
-  use_case: ["Any use", [["conversational", "Conversational"], ["narration", "Narration"],
+  use_case: ["Use", [["conversational", "Conversational"], ["narration", "Narration"],
     ["characters", "Characters"], ["educational", "Educational"], ["social_media", "Social media"]]],
 };
 const NO_PICKS = { gender: "", age: "", language: "", use_case: "" };
 
+/** Discover leads; OpenRouter has only the model's voices. */
+const firstShelf = (p) => (p === "openrouter" ? "mine" : "library");
+
 function openPanel(p = provider()) {
   panel.open = true;
   panel.p = p;
-  panel.shelf = "mine";
+  panel.shelf = firstShelf(p);
   panel.query = "";
   panel.sort = "official";
   panel.picks = { ...NO_PICKS };
   panel.library = null;
+  panel.model = service("openrouter").model;
   panel.speed = state.speed;
   panel.selected = voiceInfo(p, service(p).voice) || null;
   renderPanel();
   loadMine(p);
+  if (panel.shelf === "library") loadLibrary();
   document.addEventListener("keydown", panelKeys);
   requestAnimationFrame(() => panel.searchInput?.focus());
 }
@@ -904,11 +1069,27 @@ function panelKeys(e) {
 function browse(p) {
   if (p === panel.p) return;
   panel.p = p;
-  panel.shelf = "mine";
+  panel.shelf = firstShelf(p);
   panel.query = "";
   panel.library = null;
   panel.selected = voiceInfo(p, service(p).voice) || null;
   if (!ui.mine[p]) loadMine(p);
+  if (p === "openrouter" && !ui.models.openrouter) loadModels("openrouter");
+  if (panel.shelf === "library") loadLibrary();
+  renderPanel();
+}
+
+/** OpenRouter: the voices of another model, to choose both at once. */
+async function showModel(model) {
+  panel.model = model;
+  panel.selected = null;
+  renderPanel();
+  if (ui.modelVoices[model]) return;
+  try {
+    ui.modelVoices[model] = await api("GET", `/api/voices?provider=openrouter&shelf=mine&model=${encodeURIComponent(model)}`);
+  } catch (e) {
+    ui.modelVoices[model] = { items: [], error: e.message };
+  }
   renderPanel();
 }
 
@@ -956,7 +1137,7 @@ async function loadLibrary({ fresh = false, more = false } = {}) {
 function shown() {
   const p = panel.p;
   if (panel.shelf === "library") return { listed: panel.library, items: panel.library?.items || [] };
-  const listed = ui.mine[p];
+  const listed = p === "openrouter" && panel.model !== service(p).model ? ui.modelVoices[panel.model] : ui.mine[p];
   const q = panel.query.trim().toLowerCase();
   const { gender, age, language, use_case } = panel.picks;
   const has = (field, want) => !want || (field || "").toLowerCase().replace(/[\s-]/g, "_").startsWith(want);
@@ -976,23 +1157,70 @@ function count(n) {
 }
 
 /** A select that looks like a chip: it reads as set once it has a value. */
+/** A filter chip. Unset, it names what it filters and opens its choices; set, it shows
+ * the choice, and its × takes it off. */
 function pick(name) {
-  const [any, options] = PICKS[name];
+  const [label, options] = PICKS[name];
   const value = panel.picks[name];
-  return h("label", { class: `pick${value ? " on" : ""}` },
-    h("select", {
-      "aria-label": any.replace("Any ", ""),
-      onchange: (e) => {
-        panel.picks[name] = e.target.value;
-        if (panel.shelf === "library") loadLibrary();
-        renderPanel();
-      },
-    },
-      h("option", { value: "", selected: !value }, any),
-      options.map(([v, label]) => h("option", { value: v, selected: v === value }, label)),
-    ),
-    icon.chevron(),
+  const set = (v) => {
+    panel.picks[name] = v;
+    if (panel.shelf === "library") loadLibrary();
+    renderPanel();
+  };
+  return h("span", { class: `pick${value ? " on" : ""}` },
+    dropdown({
+      key: `pick-${name}`,
+      class: "pick-open",
+      label,
+      items: [{ value: "", label: `Any ${label.toLowerCase()}` }, ...options.map(([v, text]) => ({ value: v, label: text }))],
+      value,
+      onPick: set,
+    }, options.find(([v]) => v === value)?.[1] || label, !value && icon.chevron()),
+    value && h("button", { class: "pick-clear", type: "button", "aria-label": `Any ${label.toLowerCase()}`, onclick: () => set("") }, icon.x()),
   );
+}
+
+/**
+ * The chosen segment's fill travels to the new choice instead of jumping (Fluid
+ * Functionalism's tabs, on the moderate tier). Rows are drawn afresh each time, so the
+ * last place is kept by name and the fill starts there.
+ */
+const pills = new Map();
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+function slidePill(box, key) {
+  if (!box) return;
+  const on = box.querySelector(":scope > .on");
+  if (!on) return;
+  box.classList.add("slides");
+  let pill = box.querySelector(":scope > .pill");
+  if (!pill) box.prepend(pill = h("span", { class: "pill", "aria-hidden": "true" }));
+  const to = { x: on.offsetLeft, y: on.offsetTop, w: on.offsetWidth, h: on.offsetHeight };
+  const from = pills.get(key);
+  pills.set(key, to);
+  const put = (r) => {
+    pill.style.transform = `translate(${r.x}px, ${r.y}px)`;
+    pill.style.width = `${r.w}px`;
+    pill.style.height = `${r.h}px`;
+  };
+  if (from && !still.matches && (from.x !== to.x || from.w !== to.w)) {
+    pill.style.transition = "none";
+    put(from);
+    pill.getBoundingClientRect();
+    pill.style.transition = "";
+  }
+  put(to);
+}
+
+/** Text that turns semibold without moving its neighbours: a hidden semibold copy
+ * holds the width. */
+function steady(text) {
+  return h("span", { class: "steady" }, h("span", { class: "ghost", "aria-hidden": "true" }, text), h("span", {}, text));
+}
+
+function clearPicks() {
+  panel.picks = { ...NO_PICKS };
+  if (panel.shelf === "library") loadLibrary();
+  renderPanel();
 }
 
 const renderPanel = keepFocus(function () {
@@ -1004,11 +1232,13 @@ const renderPanel = keepFocus(function () {
   if (onlyMine) panel.shelf = "mine";
   const { listed, items } = shown();
 
+  // The fields are made once and kept, so typing never redraws their boxes.
   panel.searchInput ||= h("input", {
     type: "search",
     "aria-label": "Search voices",
     oninput: (e) => onSearch(e.target.value),
   });
+  panel.searchBox ||= h("label", { class: "search" }, icon.search(), panel.searchInput);
   panel.searchInput.placeholder = panel.shelf === "mine"
     ? `Search ${mine?.items?.length ?? ""} voices`.replace("  ", " ")
     : "Search, like “calm narrator”";
@@ -1016,15 +1246,49 @@ const renderPanel = keepFocus(function () {
 
   panel.sampleInput ||= h("input", {
     type: "text",
-    "aria-label": "What previews say",
+    "aria-label": "Test line",
+    placeholder: "Leave empty and each voice says hello",
     oninput: (e) => {
       panel.sample = e.target.value;
       localStorage.setItem("yap.sample", panel.sample);
-      renderPanel();
+      panel.sampleReset.hidden = !panel.sample;
     },
   });
-  panel.sampleInput.placeholder = "Hi, I'm … This is how I'll sound.";
+  panel.sampleReset ||= h("button", {
+    class: "small-button",
+    type: "button",
+    onclick: () => {
+      panel.sample = "";
+      panel.sampleInput.value = "";
+      localStorage.removeItem("yap.sample");
+      panel.sampleReset.hidden = true;
+    },
+  }, "Clear");
+  panel.sampleBox ||= h("label", { class: "sample" },
+    h("span", { class: "label" }, "Test line"), panel.sampleInput, panel.sampleReset);
+  panel.sampleReset.hidden = !panel.sample;
   if (document.activeElement !== panel.sampleInput) panel.sampleInput.value = panel.sample;
+
+  const picked = Object.entries(panel.picks).filter(([, v]) => v)
+    .map(([k, v]) => PICKS[k][1].find(([id]) => id === v)?.[1].toLowerCase());
+
+  /** OpenRouter's voices come with a model: pick the model here too. */
+  const modelPick = () => {
+    const now = ui.models.openrouter?.items?.find((m) => m.id === panel.model);
+    return dropdown({
+      key: "panel-model",
+      class: "box model-pick",
+      label: "Model",
+      items: () => modelItems("openrouter"),
+      value: panel.model,
+      onOpen: () => !ui.models.openrouter && loadModels("openrouter"),
+      onPick: showModel,
+    },
+      h("span", { class: "label" }, "Model"),
+      h("span", { class: "value ellipsis" }, now ? (now.new ? modelName(now.id) : now.name) : s.model_name || modelName(panel.model || "")),
+      icon.chevron(),
+    );
+  };
 
   const services = h("div", { class: "segments services", role: "tablist", "aria-label": "Speech service" },
     PROVIDER_ORDER.filter((id) => state.services[id]).map((id) => {
@@ -1036,11 +1300,11 @@ const renderPanel = keepFocus(function () {
         "aria-selected": String(id === p),
         title: keyed ? null : `Add a ${service(id).name} key first`,
         onclick: () => (keyed ? browse(id) : (closePanel(), goTo(`#key-${id}`))),
-      }, service(id).name, !keyed && h("span", { class: "count" }, "Add key"));
+      }, steady(service(id).name), !keyed && h("span", { class: "count" }, "Add key"));
     }));
 
   const shelf = (id, label, n) => h("button", {
-    class: `shelf${panel.shelf === id ? " on" : ""}`,
+    class: `tab${panel.shelf === id ? " on" : ""}`,
     type: "button",
     role: "tab",
     "aria-selected": String(panel.shelf === id),
@@ -1051,42 +1315,46 @@ const renderPanel = keepFocus(function () {
       if (id === "library" && panel.library?.ask !== libraryAsk()) loadLibrary();
       renderPanel();
     },
-  }, label, n != null && h("span", { class: "count" }, n));
+  }, steady(label), n != null && h("span", { class: "count" }, n));
 
-  const head = h("div", { class: "head" },
+  const head = [
     h("div", { class: "card-head" },
       h("div", { class: "card-title", id: "panel-title" }, "Choose a voice"),
       h("button", { class: "close", type: "button", "aria-label": "Close", onclick: closePanel }, icon.close()),
     ),
     services,
     onlyMine
-      ? h("div", { class: "shelves" }, h("span", { class: "shelf on" }, `Voices of ${s.model_name || s.model}`))
-      : h("div", { class: "shelves", role: "tablist" },
-        shelf("mine", "Yours", mine?.items?.length),
-        shelf("library", "Discover"),
+      ? modelPick()
+      : h("div", { class: "shelves" },
+        h("div", { class: "tabs", role: "tablist" },
+          shelf("library", "Discover"),
+          shelf("mine", "Yours", mine?.items?.length),
+        ),
+        panel.shelf === "library" && dropdown({
+          key: "panel-sort",
+          class: "sort",
+          label: "Order",
+          align: "right",
+          items: SORTS.map(([id, label]) => ({ value: id, label })),
+          value: panel.sort,
+          onPick: (id) => {
+            panel.sort = id;
+            loadLibrary();
+          },
+        }, SORTS.find(([id]) => id === panel.sort)[1], icon.chevron()),
       ),
     h("div", { class: "tools" },
-      panel.shelf === "library" && h("div", { class: "filters" }, SORTS.map(([id, label]) => h("button", {
-        class: `filter${panel.sort === id ? " on" : ""}`,
-        type: "button",
-        "aria-pressed": String(panel.sort === id),
-        onclick: () => {
-          panel.sort = id;
-          loadLibrary();
-        },
-      }, label))),
-      !onlyMine && h("div", { class: "picks" }, Object.keys(PICKS).map(pick)),
-      h("label", { class: "search" }, icon.search(), panel.searchInput),
+      h("div", { class: "picks" },
+        (onlyMine ? ["gender"] : Object.keys(PICKS)).map(pick),
+        picked.length > 0 && h("button", { class: "clear", type: "button", onclick: clearPicks }, "Clear"),
+      ),
     ),
-  );
+  ];
 
-  // List caption
-  const picked = Object.entries(panel.picks).filter(([, v]) => v)
-    .map(([k, v]) => PICKS[k][1].find(([id]) => id === v)?.[1].toLowerCase());
   let caption;
   if (panel.shelf === "mine") {
     caption = h("div", { class: `list-caption${!mine ? " loading" : ""}` },
-      h("span", {}, onlyMine ? `Voices of ${s.model_name || s.model}` : "Yours, newest first"),
+      h("span", {}, onlyMine ? "Voices this model has" : "Yours, newest first"),
       mine && !onlyMine && h("button", { class: "right", type: "button", title: "Ask again", onclick: () => loadMine(p, true) },
         icon.refresh(), mine.source === "live" ? "Updated just now" : `Updated ${ago(mine.age_secs)}`),
     );
@@ -1100,7 +1368,8 @@ const renderPanel = keepFocus(function () {
     );
   }
 
-  const current = p === provider() ? service(p).voice : null;
+  const sameModel = p !== "openrouter" || panel.model === service(p).model;
+  const current = p === provider() && sameModel ? service(p).voice : null;
   // The voice in use starts out chosen, once its list has arrived.
   if (!panel.selected && current) panel.selected = items.find((v) => v.id === current) || null;
   const rows = items.map((v) => {
@@ -1165,31 +1434,17 @@ const renderPanel = keepFocus(function () {
     onclick: () => loadLibrary({ more: true }),
   }, busy ? "Loading…" : "Show more");
 
-  const list = h("div", { class: "list", role: "listbox", "aria-labelledby": "panel-title" },
+  const list = [
     caption,
     listed?.error && h("div", { class: "problem" }, listed.error),
     rows,
     empty,
     more,
-  );
+  ];
 
   const chosen = panel.selected;
   const same = chosen && chosen.id === current && panel.speed === state.speed;
-  const foot = h("div", { class: "foot" },
-    h("label", { class: "sample" },
-      h("span", { class: "label" }, "Previews say"),
-      panel.sampleInput,
-      panel.sample && h("button", {
-        class: "small-button",
-        type: "button",
-        onclick: () => {
-          panel.sample = "";
-          localStorage.removeItem("yap.sample");
-          renderPanel();
-        },
-      }, "Reset"),
-    ),
-    h("div", { class: "controls" },
+  const controls = [
       h("div", { class: "speed" },
         h("span", {}, "Speed"),
         h("div", { class: "segments" }, SPEEDS.map((sp) => h("button", {
@@ -1199,7 +1454,7 @@ const renderPanel = keepFocus(function () {
             panel.speed = sp;
             renderPanel();
           },
-        }, speedLabel(sp)))),
+        }, steady(speedLabel(sp))))),
       ),
       h("button", {
         class: "button-dark",
@@ -1208,19 +1463,35 @@ const renderPanel = keepFocus(function () {
         title: chosen ? `Use ${chosen.name}` : null,
         onclick: () => useVoice(chosen),
       }, panel.using ? "Adding…" : chosen ? `Use ${chosen.name}` : "Pick a voice"),
-    ),
-  );
+  ];
 
+  // The panel's frame is made once. Each draw refills its parts; the search and the
+  // test line stay where they are, so focus and typing (an IME's too) are never cut.
   const root = $("panel-root");
   if (!root.firstChild) {
+    panel.headEl = h("div", { class: "head" });
+    panel.listEl = h("div", { class: "list", role: "listbox", "aria-labelledby": "panel-title" });
+    panel.controlsEl = h("div", { class: "controls" });
     root.append(
       h("div", { class: "scrim", onclick: closePanel }),
-      h("aside", { class: "panel", role: "dialog", "aria-modal": "true", "aria-labelledby": "panel-title" }),
+      h("aside", { class: "panel", role: "dialog", "aria-modal": "true", "aria-labelledby": "panel-title" },
+        panel.headEl,
+        h("div", { class: "find" }, panel.searchBox),
+        panel.listEl,
+        h("div", { class: "foot" }, panel.sampleBox, panel.controlsEl),
+      ),
     );
   }
-  const scroll = root.querySelector(".list")?.scrollTop || 0;
-  fill(root.lastChild, head, list, foot);
-  root.querySelector(".list").scrollTop = scroll;
+  fill(panel.headEl, head);
+  fill(panel.listEl, list);
+  // Another list starts at its top.
+  const which = `${p} ${panel.shelf} ${panel.shelf === "library" ? libraryAsk() : panel.model}`;
+  if (panel.which !== which) panel.listEl.scrollTop = 0;
+  panel.which = which;
+  fill(panel.controlsEl, controls);
+  slidePill(panel.headEl.querySelector(".services"), "services");
+  slidePill(panel.headEl.querySelector(".tabs"), "tabs");
+  slidePill(panel.controlsEl.querySelector(".segments"), "speed");
 });
 
 async function useVoice(v) {
@@ -1229,7 +1500,13 @@ async function useVoice(v) {
   panel.using = true;
   renderPanel();
   try {
-    state = await api("POST", "/api/voices/use", { provider: p, voice: v, speed: panel.speed });
+    state = await api("POST", "/api/voices/use", {
+      provider: p,
+      voice: v,
+      speed: panel.speed,
+      // An OpenRouter voice belongs to the model it was listed under.
+      model: p === "openrouter" ? panel.model : undefined,
+    });
     if (v.owner) loadMine(p, true);
     panel.using = false;
     closePanel();
@@ -1250,11 +1527,20 @@ $("update").addEventListener("click", () => {
   setTimeout(() => (label.textContent = "Check for updates"), 2400);
 });
 
+// Copy, then a tick where the copy icon was, for a moment. Both icons share one cell.
+fill($("copy-skill"), h("span", { class: "swap" }, icon.copy(), icon.tick()), h("span", { class: "steady" }, h("span", { class: "ghost", "aria-hidden": "true" }, "Copied"), h("span", { class: "word" }, "Copy")));
+let copiedTimer;
 $("copy-skill").addEventListener("click", async (e) => {
+  const button = e.currentTarget;
   try {
     await navigator.clipboard.writeText(ui.skill);
-    e.target.textContent = "Copied";
-    setTimeout(() => (e.target.textContent = "Copy"), 1400);
+    button.classList.add("done");
+    button.querySelector(".word").textContent = "Copied";
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => {
+      button.classList.remove("done");
+      button.querySelector(".word").textContent = "Copy";
+    }, 1600);
   } catch {
     toast("Couldn't copy. Select the text instead.");
   }
@@ -1262,8 +1548,26 @@ $("copy-skill").addEventListener("click", async (e) => {
 
 // ---- Live updates ----------------------------------------------------------------------
 
+// Sound is turned off from the menu bar; here it only shows while it's off, with a
+// way back, the way the menu bar's card looks when it's off.
+function renderSound() {
+  const box = $("sound-off");
+  const off = state.sound === false;
+  box.hidden = !off;
+  if (!off) return;
+  if (box.childElementCount) return;
+  fill(box,
+    icon.live(36, 28, "#fff", "#ffffff80"),
+    h("span", { class: "words" },
+      h("b", {}, "Sound off"),
+      h("span", {}, "Agents stay quiet")),
+    h("button", { class: "button-light", type: "button", onclick: () => change({ sound: true }) }, "Turn on"),
+  );
+}
+
 function renderAll() {
   if (!state) return;
+  renderSound();
   renderVoice();
   renderOften();
   renderLower();
@@ -1274,6 +1578,9 @@ function renderAll() {
 }
 
 function onState(next) {
+  // Kept for the next visit in this window (back from the guide), so the page draws
+  // at once instead of empty until yap answers.
+  try { sessionStorage.setItem("yap.state", JSON.stringify(next)); } catch {}
   const first = !state;
   const before = state;
   state = next;
@@ -1351,6 +1658,11 @@ function onSpeaker(e) {
   renderVoice();
   if (panel.open) renderPanel();
 }
+
+try {
+  const kept = JSON.parse(sessionStorage.getItem("yap.state") || "null");
+  if (kept) onState(kept);
+} catch {}
 
 let lostTimer;
 function connect() {

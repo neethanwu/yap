@@ -6,6 +6,7 @@
 <title>yap</title>
 <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
 <link rel="preload" href="/assets/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/assets/fonts/Allo-Variable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>
@@ -13,6 +14,7 @@
   <!--header-->
 
   <main class="bento">
+    <div class="sound-off" id="sound-off" role="status" hidden></div>
     <div class="bento-row">
       <section class="voice" id="voice" aria-label="Voice"></section>
       <section class="card often" aria-labelledby="often-title">
@@ -48,14 +50,10 @@
         <p>Installed into each agent as a skill, and sent again as instructions when yap connects. It tells the agent it now has a voice channel to the user, and how to use it alongside the chat and the screen.</p>
         <p>What to say, when to say it, and whether to say it at all stays with the agent.</p>
         <div class="actions">
-          <a class="chip" href="/SKILL.md" target="_blank">Open SKILL.md</a>
-          <button class="chip" id="copy-skill" type="button">Copy</button>
+          <button class="chip copy" id="copy-skill" type="button">Copy</button>
         </div>
       </div>
-      <div class="skill-text">
-        <pre id="skill"></pre>
-        <button class="more" id="skill-more" type="button" aria-controls="skill" aria-expanded="false" hidden>Show all</button>
-      </div>
+      <div class="skill-text"><pre id="skill" tabindex="0" aria-label="The skill"></pre></div>
     </section>
   </main>
 </div>

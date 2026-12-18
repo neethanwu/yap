@@ -5,15 +5,18 @@
 // The lists are named here; the pages keep rendering plain rows.
 
 (() => {
-  // [list, axis, items]. Lists whose rows move under a still pointer (long scrolling lists)
-  // keep a plain hover instead.
+  // [list, axis, items]. A list that scrolls keeps its fill in step (see "scroll" below).
   const LISTS = [
+    [".panel .list", "y", ":scope > .voice-row"],
+    [".others", "y", ":scope > .other"],
     [".bar .rows", "y", ":scope > button"],
     [".toc", "y", ":scope > a"],
     [".header .right", "x", ":scope > .link"],
     [".options", "y", ":scope > .option"],
     [".providers", "y", ":scope > .provider"],
     [".menu", "y", "button.menu-item"],
+    [".tabs", "x", ":scope > .tab"],
+    [".panel .segments", "x", ":scope > .segment"],
   ];
   const reduce = matchMedia("(prefers-reduced-motion: reduce)");
 

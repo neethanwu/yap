@@ -134,6 +134,12 @@ pub async fn voices(s: &Services, model: &str) -> Result<Vec<Voice>> {
         .into_iter()
         .find(|m| m.id == model)
         .and_then(|m| m.voices)
+        // Gemini takes any of its voices by name but OpenRouter doesn't list them.
+        .or_else(|| {
+            model
+                .contains("gemini")
+                .then(|| GEMINI.iter().map(|v| v.to_string()).collect())
+        })
         .unwrap_or_default()
         .into_iter()
         .map(|id| {
@@ -159,6 +165,40 @@ pub fn voice_name(id: &str) -> String {
         id.into()
     }
 }
+
+/// Google's voices for Gemini speech, as its docs list them.
+const GEMINI: [&str; 30] = [
+    "Zephyr",
+    "Puck",
+    "Charon",
+    "Kore",
+    "Fenrir",
+    "Leda",
+    "Orus",
+    "Aoede",
+    "Callirrhoe",
+    "Autonoe",
+    "Enceladus",
+    "Iapetus",
+    "Umbriel",
+    "Algieba",
+    "Despina",
+    "Erinome",
+    "Algenib",
+    "Rasalgethi",
+    "Laomedeia",
+    "Achernar",
+    "Alnilam",
+    "Schedar",
+    "Gacrux",
+    "Pulcherrima",
+    "Achird",
+    "Zubenelgenubi",
+    "Vindemiatrix",
+    "Sadachbia",
+    "Sadaltager",
+    "Sulafat",
+];
 
 /// "sarah" → "Sarah".
 fn title(id: &str) -> String {

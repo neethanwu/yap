@@ -38,15 +38,24 @@ pub fn ready() -> Svg {
     svg(35.0, &format!(r#"<path d="{BALL}"/>"#))
 }
 
-/// Speaking: the arcs appear one after the other. `frame` is 0, 1 or 2; all three are
-/// the same width so the menu bar doesn't shift while it plays.
+/// Frames in one breath of the speaking icon, shown `FRAME_SECS` apart.
+pub const FRAMES: usize = 12;
+pub const FRAME_SECS: f64 = 0.1;
+
+/// Speaking: both arcs stay, and their ink rises and falls, as the mark does on the
+/// settings page (opacity 1 → 0.35 → 1 over 1.2 s, the outer arc 0.2 s behind and at
+/// half strength). All frames are the same width so the menu bar doesn't shift.
 pub fn speaking(frame: usize) -> Svg {
-    let arcs = match frame {
-        0 => String::new(),
-        1 => format!(r#"<path d="{ARC1}"/>"#),
-        _ => format!(r#"<path d="{ARC1}"/><path d="{ARC2}" fill-opacity="0.5"/>"#),
-    };
-    svg(56.0, &format!(r#"<path d="{BALL}"/>{arcs}"#))
+    let cycle = FRAMES as f64 * FRAME_SECS;
+    let ink = |t: f64| 0.675 + 0.325 * (std::f64::consts::TAU * t / cycle).cos();
+    let t = frame as f64 * FRAME_SECS;
+    let (a1, a2) = (ink(t), 0.5 * ink(t - 0.2));
+    svg(
+        56.0,
+        &format!(
+            r#"<path d="{BALL}"/><path d="{ARC1}" fill-opacity="{a1:.2}"/><path d="{ARC2}" fill-opacity="{a2:.2}"/>"#
+        ),
+    )
 }
 
 /// Sound off: a dimmed ball with one slash.
@@ -73,7 +82,7 @@ mod tests {
 
     #[test]
     fn frames_keep_one_width() {
-        let w: Vec<f64> = (0..3).map(|f| speaking(f).width).collect();
+        let w: Vec<f64> = (0..FRAMES).map(|f| speaking(f).width).collect();
         assert!(w.iter().all(|x| *x == w[0]));
         assert!(ready().text.contains(r#"height="18""#));
     }

@@ -467,6 +467,9 @@ struct ListQuery {
     use_case: Option<UseCase>,
     #[serde(default)]
     page: u32,
+    /// The voices of this model rather than the one in use (OpenRouter's voices come
+    /// with the model).
+    model: Option<String>,
 }
 
 impl ListQuery {
@@ -501,12 +504,16 @@ async fn voices(State(app): State<App>, Query(q): Query<ListQuery>) -> Response 
         Err(r) => return r,
     };
     let key = app.key(p).ok().flatten();
+    let mut choice = settings.choice(p).clone();
+    if let Some(m) = q.model.as_deref().filter(|m| !m.is_empty()) {
+        choice.model = m.into();
+    }
     let listed = app
         .catalog
         .voices(
             p,
             key.as_deref(),
-            settings.choice(p),
+            &choice,
             q.shelf.unwrap_or(Shelf::Mine),
             &Browse {
                 search: q.q.clone().filter(|s| !s.trim().is_empty()),
