@@ -345,7 +345,7 @@ mod tests {
             split_name("Bella - Professional, Bright, Warm"),
             ("Bella".into(), Some("Professional, Bright, Warm".into()))
         );
-        assert_eq!(split_name("neethan 1"), ("neethan 1".into(), None));
+        assert_eq!(split_name("my voice 1"), ("my voice 1".into(), None));
         assert_eq!(split_name("Jean-Luc"), ("Jean-Luc".into(), None));
     }
 }
