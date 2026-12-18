@@ -12,12 +12,13 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSEvent, NSEventMask,
-    NSGlassEffectView, NSPanel, NSPopUpMenuWindowLevel, NSResponder, NSStatusBarButton, NSView,
-    NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowDelegate,
-    NSWindowStyleMask,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSGlassEffectView, NSPanel,
+    NSPopUpMenuWindowLevel, NSResponder, NSStatusBarButton, NSView, NSWindow,
+    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{MainThreadMarker, NSObject, NSPoint, NSRect, NSSize};
+use objc2_quartz_core::CAMediaTimingFunction;
 
 pub const WIDTH: f64 = 300.0;
 const RADIUS: f64 = 22.0;
@@ -123,8 +124,19 @@ impl Panel {
         let top = frame.origin.y + frame.size.height;
         frame.size.height = height;
         frame.origin.y = top - height;
-        self.panel.setFrame_display(frame, true);
-        self.panel.invalidateShadow();
+        if !self.is_shown() {
+            self.panel.setFrame_display(frame, true);
+            return;
+        }
+        // In step with the page's own move: the moderate tier, 160 ms, landing exactly.
+        NSAnimationContext::beginGrouping();
+        let context = NSAnimationContext::currentContext();
+        context.setDuration(0.16);
+        context.setTimingFunction(Some(&CAMediaTimingFunction::functionWithControlPoints(
+            0.2, 0.0, 0.0, 1.0,
+        )));
+        self.panel.animator().setFrame_display(frame, true);
+        NSAnimationContext::endGrouping();
     }
 
     /// Show the panel under the icon, kept on screen, and take keys.

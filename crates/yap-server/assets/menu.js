@@ -134,9 +134,9 @@ function main() {
     </nav>
     <hr>
     <nav class="rows">
-      <button class="row plain" data-do="settings"><span class="label">Open settings…</span><kbd>⌘ ,</kbd></button>
+      <button class="row plain" data-do="settings"><span class="label">Open settings…</span></button>
       <button class="row plain" data-do="updates"><span class="label">Check for updates</span>${updates || `<kbd>${esc(s?.version || "")}</kbd>`}</button>
-      <button class="row plain" data-do="quit"><span class="label">Quit yap</span><kbd>⌘ Q</kbd></button>
+      <button class="row plain" data-do="quit"><span class="label">Quit yap</span></button>
     </nav>`;
 }
 
@@ -182,20 +182,68 @@ function often() {
 }
 
 const VIEWS = { main, service: services, voice: voices, model: models, often };
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+let view = null;
+let settle = 0; // while a switch slides, hold redraws until it lands
+let held = null;
 
-function render() {
+/** Draw the current view. `dir` 1 goes a level down, -1 comes back up: the next view
+ *  slides in on the moderate tier while the last one fades out on its exit tween, and the
+ *  panel's height follows over the same 160 ms. */
+function render(dir = 0) {
   if (!s) return;
-  root.innerHTML = (VIEWS[ui.view] || main)();
+  const wait = settle - Date.now();
+  if (!dir && wait > 0) {
+    clearTimeout(held);
+    held = setTimeout(render, wait);
+    return;
+  }
+  const html = (VIEWS[ui.view] || main)();
   root.dataset.view = ui.view;
-  const h = Math.ceil(root.getBoundingClientRect().height);
-  tell({ size: h });
+  if (dir && view) {
+    const old = view;
+    old.classList.add("leaving");
+    old.animate(
+      [{ opacity: 1, transform: "none" }, { opacity: 0, transform: slide(-dir) }],
+      { duration: 120, easing: "cubic-bezier(0.4, 0, 1, 1)", fill: "forwards" },
+    ).finished.then(() => old.remove(), () => old.remove());
+    view = null;
+  }
+  if (!view) {
+    view = document.createElement("div");
+    view.className = "view";
+    root.append(view);
+  }
+  view.innerHTML = html;
+  if (dir) {
+    view.animate(
+      [{ opacity: 0, transform: slide(dir) }, { opacity: 1, transform: "none" }],
+      { duration: 160, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+    );
+  }
+  tell({ size: Math.ceil(root.getBoundingClientRect().height) });
+}
+const slide = (d) => (reduce.matches ? "none" : `translateX(${d * 16}px)`);
+
+function go(to) {
+  if (to === ui.view) return;
+  const dir = to === "main" ? -1 : 1;
+  ui.view = to;
+  render(dir);
 }
 
 // ---- Actions --------------------------------------------------------------------------
 
 const ACTIONS = {
   stop: () => api("POST", "/api/stop", {}),
-  sound: () => { s.sound = s.sound === false; render(); api("POST", "/api/settings", { sound: s.sound }); },
+  sound: (el) => {
+    // Let the switch slide first; the card catches up once it lands.
+    s.sound = s.sound === false;
+    el.setAttribute("aria-checked", String(s.sound));
+    settle = Date.now() + 160;
+    render();
+    api("POST", "/api/settings", { sound: s.sound });
+  },
   "all-set": () => { s.all_set_shown = true; render(); api("POST", "/api/settings", { all_set_shown: true }); },
   settings: () => tell({ settings: "" }),
   "all-voices": () => tell({ settings: "voices" }),
@@ -226,20 +274,45 @@ const ACTIONS = {
 root.addEventListener("click", (e) => {
   const el = e.target.closest("[data-go], [data-do]");
   if (!el) return;
-  if (el.dataset.go) { ui.view = el.dataset.go; render(); return; }
+  if (el.dataset.go) { go(el.dataset.go); return; }
   ACTIONS[el.dataset.do]?.(el);
 });
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    if (ui.view !== "main") { ui.view = "main"; render(); } else tell({ close: true });
-  } else if (e.metaKey && e.key === ",") { e.preventDefault(); tell({ settings: "" }); }
-  else if (e.metaKey && e.key === "q") { e.preventDefault(); tell({ quit: true }); }
-  else if (e.metaKey && e.key === "w") { e.preventDefault(); tell({ close: true }); }
+    if (ui.view !== "main") go("main"); else tell({ close: true });
+  } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    step(e.key === "ArrowDown" ? 1 : -1);
+  } else if (e.key === "Enter" || e.key === " ") {
+    const lit = window.fluid?.lit;
+    if (lit) { e.preventDefault(); lit.click(); }
+  } else if (e.key === "ArrowRight") {
+    const lit = window.fluid?.lit;
+    if (lit?.dataset.go) lit.click();
+  } else if (e.key === "ArrowLeft") {
+    if (ui.view !== "main") go("main");
+  }
 });
 
+/** Arrow keys walk every row in the view, across both lists. */
+function step(by) {
+  const rows = [...view.querySelectorAll(".rows > button")];
+  if (!rows.length) return;
+  const at = rows.indexOf(window.fluid?.lit);
+  const next = rows[at < 0 ? (by > 0 ? 0 : rows.length - 1) : (at + by + rows.length) % rows.length];
+  window.fluid?.light(next);
+  next.scrollIntoView({ block: "nearest" });
+}
+
 // The app calls this each time the panel opens.
-window.yapShown = () => { ui.view = "main"; ui.updates = null; render(); };
+window.yapShown = () => {
+  ui.view = "main";
+  ui.updates = null;
+  for (const v of root.querySelectorAll(".view.leaving")) v.remove();
+  window.fluid?.clear();
+  render();
+};
 
 function onSpeaker(e) {
   if (e.event === "speaking") {

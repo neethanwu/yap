@@ -99,6 +99,7 @@ pub struct Patch {
     pub welcomed: Option<bool>,
     pub all_set_shown: Option<bool>,
     pub login_item_added: Option<bool>,
+    pub lower_others: Option<bool>,
     /// The service `model` and `voice` belong to; the one in use if left out.
     pub service: Option<ProviderId>,
     pub model: Option<String>,
@@ -131,6 +132,9 @@ pub struct Settings {
     pub all_set_shown: bool,
     /// yap added itself to Login Items once. If the user removes it, it stays removed.
     pub login_item_added: bool,
+    /// Lower other apps' sound while yap speaks. Off until the user turns it on, since
+    /// macOS asks for permission the first time.
+    pub lower_others: bool,
     pub elevenlabs: VoiceChoice,
     pub fish: VoiceChoice,
     pub openrouter: VoiceChoice,
@@ -146,6 +150,7 @@ impl Default for Settings {
             welcomed: false,
             all_set_shown: false,
             login_item_added: false,
+            lower_others: false,
             // Sarah, one of ElevenLabs' default voices, available on every account.
             elevenlabs: VoiceChoice::new("eleven_v4_turbo", "EXAVITQu4vr4xnSDxMaL"),
             fish: VoiceChoice::new("s3-pro", ""),
@@ -198,6 +203,9 @@ impl Settings {
         }
         if let Some(v) = patch.login_item_added {
             self.login_item_added = v;
+        }
+        if let Some(v) = patch.lower_others {
+            self.lower_others = v;
         }
         let service = patch.service.unwrap_or(self.provider);
         let choice = self.choice_mut(service);

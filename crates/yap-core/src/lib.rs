@@ -4,6 +4,7 @@ pub mod agents;
 pub mod audio;
 pub mod catalog;
 pub mod chunk;
+pub mod duck;
 pub mod error;
 pub mod keys;
 pub mod paths;

@@ -45,6 +45,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>With "Lower other sounds while speaking" on, yap turns other apps down while it talks and back up when it's done. The sound passes through; nothing is recorded.</string>
 </dict>
 </plist>
 PLIST

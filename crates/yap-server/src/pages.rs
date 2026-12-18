@@ -84,10 +84,18 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
             "/assets/menu.js",
             asset!("text/javascript; charset=utf-8", "menu.js"),
         )
+        .route(
+            "/assets/fluid.js",
+            asset!("text/javascript; charset=utf-8", "fluid.js"),
+        )
         .route("/assets/mark.svg", asset!("image/svg+xml", "mark.svg"))
         .route(
             "/assets/fonts/Geist-Variable.woff2",
             asset!("font/woff2", "fonts/Geist-Variable.woff2"),
+        )
+        .route(
+            "/assets/fonts/Allo-Variable.woff2",
+            asset!("font/woff2", "fonts/Allo-Variable.woff2"),
         )
         .route(
             "/assets/fonts/GeistMono-Variable.woff2",

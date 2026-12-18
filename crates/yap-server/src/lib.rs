@@ -70,6 +70,8 @@ struct Inner {
     /// Something in the state changed: settings, keys, agents.
     changed: broadcast::Sender<()>,
     shutdown: CancellationToken,
+    /// Lowers other apps' sound while yap speaks, when the user wants that.
+    ducker: yap_core::duck::Ducker,
 }
 
 #[derive(Clone)]
@@ -85,6 +87,8 @@ impl std::ops::Deref for App {
 pub fn router(ctx: Context, shutdown: CancellationToken) -> Router {
     let catalog = Catalog::new(ctx.services.clone(), ctx.paths.cache());
     let port = ctx.paths.port;
+    let ducker = yap_core::duck::Ducker::new();
+    lower_others_while_speaking(&ctx, ducker.clone(), shutdown.clone());
     let app = App(Arc::new(Inner {
         ctx,
         catalog,
@@ -92,6 +96,7 @@ pub fn router(ctx: Context, shutdown: CancellationToken) -> Router {
         writing: tokio::sync::Mutex::new(()),
         changed: broadcast::channel(16).0,
         shutdown,
+        ducker,
     }));
     Router::new()
         .route("/api/health", get(health))
@@ -141,6 +146,43 @@ pub async fn serve(ctx: Context, shutdown: CancellationToken) -> std::io::Result
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         } => Ok(()),
     }
+}
+
+/// With "Lower other sounds while speaking" on, other apps fade down when a line starts
+/// and back up once nothing is left to say.
+fn lower_others_while_speaking(
+    ctx: &Context,
+    ducker: yap_core::duck::Ducker,
+    shutdown: CancellationToken,
+) {
+    let mut events = ctx.speaker.subscribe();
+    let settings = ctx.paths.settings();
+    tokio::spawn(async move {
+        let mut down = false;
+        loop {
+            let event = tokio::select! {
+                e = events.recv() => e,
+                () = shutdown.cancelled() => break,
+            };
+            match event {
+                Ok(yap_core::speaker::Event::Speaking { .. }) if !down => {
+                    if Settings::load(&settings).is_ok_and(|s| s.lower_others) {
+                        ducker.down();
+                        down = true;
+                    }
+                }
+                Ok(yap_core::speaker::Event::Idle) if down => {
+                    ducker.up();
+                    down = false;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                _ => {}
+            }
+        }
+        if down {
+            ducker.up();
+        }
+    });
 }
 
 /// Only our own origin may drive the server: this blocks DNS rebinding and other sites
@@ -254,6 +296,7 @@ impl Inner {
             "welcomed": settings.welcomed,
             "all_set_shown": settings.all_set_shown,
             "login_item_added": settings.login_item_added,
+            "lower_others": settings.lower_others,
             "services": services,
             "agents": agents::list(&self.agent_env()),
             "settings_error": settings_error,
@@ -287,8 +330,24 @@ async fn state(State(app): State<App>) -> Json<Value> {
 }
 
 async fn change_settings(State(app): State<App>, Json(patch): Json<Patch>) -> Response {
+    let lower_others = patch.lower_others == Some(true);
     match app.change(patch).await {
-        Ok(()) => Json(app.state()).into_response(),
+        Ok(()) => {
+            if lower_others && app.ctx.speaker.state().speaking.is_none() {
+                // A taste right away: whatever is playing dips and comes back, and macOS
+                // asks for permission now rather than in the middle of a line.
+                app.ducker.down();
+                let app = app.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    // If a line started meanwhile, it brings the sound back when done.
+                    if app.ctx.speaker.state().speaking.is_none() {
+                        app.ducker.up();
+                    }
+                });
+            }
+            Json(app.state()).into_response()
+        }
         Err(e) => fail(e),
     }
 }
@@ -880,9 +939,11 @@ mod tests {
             "/assets/app.css",
             "/assets/settings.js",
             "/assets/guide.js",
+            "/assets/fluid.js",
             "/assets/mark.svg",
             "/assets/fonts/Geist-Variable.woff2",
             "/assets/fonts/GeistMono-Variable.woff2",
+            "/assets/fonts/Allo-Variable.woff2",
             "/SKILL.md",
         ] {
             let res = app(&dir).oneshot(send("GET", path, "")).await.unwrap();

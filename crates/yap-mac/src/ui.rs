@@ -118,7 +118,9 @@ fn main_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
         holder.setSubmenu(Some(&menu));
         bar.addItem(&holder);
     };
-    submenu("yap", &[("Quit yap", sel!(terminate:), "q")]);
+    // No ⌘Q: yap lives in the menu bar, and a habit meant for another app shouldn't
+    // stop every agent's voice. Quit is in the menu. ⌘W closes the settings window.
+    submenu("yap", &[("Close Window", sel!(performClose:), "w")]);
     submenu(
         "Edit",
         &[
