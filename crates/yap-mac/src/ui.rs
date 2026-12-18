@@ -566,6 +566,17 @@ impl App {
             let js = NSString::from_str("window.yapShown && yapShown()");
             unsafe { web.evaluateJavaScript_completionHandler(&js, None) };
             p.show(&button, || on_main(|app| app.close_menu()));
+            on_main(|app| app.relight());
+        }
+    }
+
+    /// Keep the icon lit while one of its panels shows.
+    fn relight(&self) {
+        if let Some((p, _)) = self.menu.borrow().as_ref() {
+            p.relight();
+        }
+        if let Some(p) = self.welcome.borrow().as_ref() {
+            p.relight();
         }
     }
 
@@ -643,6 +654,7 @@ impl App {
                 });
             });
         }
+        on_main(|app| app.relight());
     }
 
     /// A command from the welcome page: `settings`, `settings?at=key`, `close`.

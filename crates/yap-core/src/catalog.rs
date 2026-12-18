@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
-use crate::providers::{LiveModel, Services, Voice};
+use crate::providers::{Browse, LiveModel, Services, Voice};
 use crate::settings::{ProviderId, VoiceChoice};
 
 /// Public lists (a service's own voices, OpenRouter's models) are fetched again after this.
@@ -167,18 +167,24 @@ impl Catalog {
         key: Option<&str>,
         choice: &VoiceChoice,
         shelf: Shelf,
-        query: Option<&str>,
+        browse: &Browse,
         fresh: bool,
     ) -> Result<Listed<Voice>> {
-        let query = query.map(str::trim).filter(|q| !q.is_empty());
-        if query.is_some() || p == ProviderId::Openrouter {
-            // Searches aren't kept; OpenRouter's voices come from its cached catalog.
+        let query = browse
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty());
+        let kept = query.is_none() && (shelf == Shelf::Mine || browse.is_default());
+        if !kept || p == ProviderId::Openrouter {
+            // Only the first lists are kept; searches, other orders and filters are
+            // asked each time. OpenRouter's voices come from its cached catalog.
             let items = match (shelf, p) {
                 (Shelf::Mine, _) => {
                     let all = self.services.voices(p, key, choice).await?;
                     filter(all, query)
                 }
-                (Shelf::Library, _) => self.services.library(p, key, query).await?,
+                (Shelf::Library, _) => self.services.library(p, key, query, browse).await?,
             };
             return Ok(Listed {
                 items,
@@ -198,10 +204,10 @@ impl Catalog {
             }
             Shelf::Library => {
                 self.cached(
-                    &format!("voices-{}-library", p.id()),
+                    &format!("voices-{}-official", p.id()),
                     Some(PUBLIC_FOR),
                     fresh,
-                    || self.services.library(p, key, None),
+                    || self.services.library(p, key, None, browse),
                 )
                 .await
             }
@@ -477,14 +483,31 @@ mod tests {
         let choice = VoiceChoice::default();
         let p = ProviderId::Elevenlabs;
         let official = c
-            .voices(p, Some("k"), &choice, Shelf::Library, None, false)
+            .voices(
+                p,
+                Some("k"),
+                &choice,
+                Shelf::Library,
+                &Browse::default(),
+                false,
+            )
             .await
             .unwrap();
         assert_eq!(official.items[0].name, "Sarah");
         assert_eq!(official.items[0].accent.as_deref(), Some("American"));
         assert_eq!(official.items[0].owner, None);
         let found = c
-            .voices(p, Some("k"), &choice, Shelf::Library, Some("mabel"), false)
+            .voices(
+                p,
+                Some("k"),
+                &choice,
+                Shelf::Library,
+                &Browse {
+                    search: Some("mabel".into()),
+                    ..Browse::default()
+                },
+                false,
+            )
             .await
             .unwrap();
         assert_eq!(found.items[0].owner.as_deref(), Some("o1"));

@@ -2,7 +2,10 @@
 
 use serde_json::json;
 
-use super::{AudioResponse, LiveModel, Services, SpeechRequest, Voice, byte_stream, send};
+use super::{
+    AudioResponse, Browse, LiveModel, PAGE, Services, Sort, SpeechRequest, UseCase, Voice,
+    byte_stream, send,
+};
 use crate::audio::AudioFormat;
 use crate::error::{Error, Result};
 use crate::settings::ProviderId;
@@ -139,19 +142,78 @@ fn own_voice(v: &serde_json::Value) -> Voice {
         accent: text(&labels["accent"]),
         gender: text(&labels["gender"]),
         language: text(&labels["language"]),
+        age: text(&labels["age"]),
+        use_case: use_case_label(&labels["use_case"]),
+        uses: None,
         preview: v["preview_url"].as_str().map(Into::into),
         owner: None,
     }
 }
 
-/// ElevenLabs' own voices, or a search of the shared library.
-pub async fn library(s: &Services, key: &str, query: Option<&str>) -> Result<Vec<Voice>> {
-    let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) else {
+/// ElevenLabs' labels and filters say "middle_aged" and "narrative_story".
+fn use_case(u: UseCase) -> &'static str {
+    match u {
+        UseCase::Conversational => "conversational",
+        UseCase::Narration => "narrative_story",
+        UseCase::Characters => "characters_animation",
+        UseCase::Educational => "informative_educational",
+        UseCase::SocialMedia => "social_media",
+    }
+}
+
+/// "narrative_story" → "Narration": the names the panel's filter uses.
+fn use_case_label(v: &serde_json::Value) -> Option<String> {
+    let raw = v.as_str()?;
+    Some(
+        match raw {
+            "conversational" => "Conversational",
+            "narrative_story" => "Narration",
+            "characters_animation" => "Characters",
+            "informative_educational" => "Educational",
+            "social_media" => "Social media",
+            _ => return text(v),
+        }
+        .into(),
+    )
+}
+
+/// The filters both of ElevenLabs' lists take.
+fn filters(browse: &Browse) -> Vec<(&'static str, String)> {
+    let mut q = Vec::new();
+    if let Some(g) = &browse.gender {
+        q.push(("gender", g.clone()));
+    }
+    if let Some(a) = &browse.age {
+        q.push(("age", a.clone()));
+    }
+    if let Some(l) = &browse.language {
+        q.push(("language", l.clone()));
+    }
+    if let Some(u) = browse.use_case {
+        q.push(("use_cases", use_case(u).into()));
+    }
+    q
+}
+
+/// ElevenLabs' own voices, or the shared library in another order, filtered or searched.
+pub async fn library(
+    s: &Services,
+    key: &str,
+    query: Option<&str>,
+    browse: &Browse,
+) -> Result<Vec<Voice>> {
+    let search = query.map(str::trim).filter(|q| !q.is_empty());
+    if browse.sort == Sort::Official && search.is_none() {
+        // ElevenLabs' own voices are few: one page holds them all.
+        if browse.page > 0 {
+            return Ok(Vec::new());
+        }
         let page = get_json(
             s.client
                 .get(format!("{}/v2/voices", s.endpoints.elevenlabs))
                 .header("xi-api-key", key)
-                .query(&[("page_size", "100"), ("voice_type", "default")]),
+                .query(&[("page_size", "100"), ("voice_type", "default")])
+                .query(&filters(browse)),
         )
         .await?;
         return Ok(page["voices"]
@@ -160,36 +222,63 @@ pub async fn library(s: &Services, key: &str, query: Option<&str>) -> Result<Vec
             .flatten()
             .map(own_voice)
             .collect());
+    }
+    let sort = match browse.sort {
+        Sort::Trending => "trending",
+        Sort::Popular => "cloned_by_count",
+        Sort::Newest => "created_date",
+        // A search in "Official" ranks by what is used, since the search reaches past
+        // ElevenLabs' own voices.
+        Sort::Official => "trending",
     };
-    let page = get_json(
-        s.client
-            .get(format!("{}/v1/shared-voices", s.endpoints.elevenlabs))
-            .header("xi-api-key", key)
-            .query(&[("page_size", "30"), ("search", q)]),
-    )
-    .await?;
+    let mut req = s
+        .client
+        .get(format!("{}/v1/shared-voices", s.endpoints.elevenlabs))
+        .header("xi-api-key", key)
+        .query(&[
+            ("page_size", PAGE.to_string()),
+            ("page", browse.page.to_string()),
+            ("sort", sort.into()),
+        ])
+        .query(&filters(browse));
+    if let Some(q) = search {
+        req = req.query(&[("search", q)]);
+    }
+    let page = get_json(req).await?;
     Ok(page["voices"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|v| {
             let (name, about) = split_name(v["name"].as_str().unwrap_or_default());
-            (v, name, about)
-        })
-        .map(|(v, name, about)| Voice {
-            id: v["voice_id"].as_str().unwrap_or_default().into(),
-            name,
-            description: about
-                .or_else(|| text(&v["descriptive"]))
-                .or_else(|| text(&v["use_case"]))
-                .unwrap_or_default(),
-            accent: text(&v["accent"]),
-            gender: text(&v["gender"]),
-            language: text(&v["language"]),
-            preview: v["preview_url"].as_str().map(Into::into),
-            owner: v["public_owner_id"].as_str().map(Into::into),
+            Voice {
+                id: v["voice_id"].as_str().unwrap_or_default().into(),
+                name,
+                description: about
+                    .or_else(|| text(&v["descriptive"]))
+                    .or_else(|| text(&v["description"]).map(|d| d.chars().take(80).collect()))
+                    .unwrap_or_default(),
+                accent: text(&v["accent"]),
+                gender: text(&v["gender"]),
+                language: text(&v["language"]),
+                age: text(&v["age"]),
+                use_case: use_case_label(&v["use_case"]),
+                uses: v["cloned_by_count"].as_u64(),
+                preview: v["preview_url"].as_str().map(Into::into),
+                owner: v["public_owner_id"].as_str().map(Into::into),
+            }
         })
         .collect())
+}
+
+pub async fn voice_name(s: &Services, key: &str, id: &str) -> Result<String> {
+    let v = get_json(
+        s.client
+            .get(format!("{}/v1/voices/{id}", s.endpoints.elevenlabs))
+            .header("xi-api-key", key),
+    )
+    .await?;
+    Ok(split_name(v["name"].as_str().unwrap_or_default()).0)
 }
 
 /// Add a shared voice to the user's voices. Returns its id there.

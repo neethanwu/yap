@@ -11,6 +11,7 @@ const ICONS = {
   voice: '<rect x="5.5" y="1.75" width="5" height="8" rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2"/>',
   model: '<path d="M8 1.75l5.5 3.1v6.3L8 14.25l-5.5-3.1v-6.3z"/><path d="M2.5 4.85L8 8l5.5-3.15M8 8v6.25"/>',
   often: '<circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V8l2.5 1.5"/>',
+  lower: '<path d="M2.25 6h2.5L8 3.25v9.5L4.75 10h-2.5z"/><path d="M10.75 6.75l1.75 1.75 1.75-1.75"/>',
 };
 const CHEVRON = '<svg class="chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6L4.5 9.5"/></svg>';
 const BACK = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5L4 6L7.5 9.5"/></svg>';
@@ -131,6 +132,9 @@ function main() {
       ${row("voice", "Voice", voiceName() || "Pick one", "voice")}
       ${row("model", "Model", service().model_name || "", "model")}
       ${row("often", "How often", often, "often")}
+      <button class="row" role="switch" aria-checked="${!!s?.lower_others}" data-do="lower">
+        <svg class="icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">${ICONS.lower}</svg>
+        <span class="label">Lower other sounds</span><span class="toggle"><i></i></span></button>
     </nav>
     <hr>
     <nav class="rows">
@@ -243,6 +247,13 @@ const ACTIONS = {
     settle = Date.now() + 160;
     render();
     api("POST", "/api/settings", { sound: s.sound });
+  },
+  lower: (el) => {
+    s.lower_others = !s.lower_others;
+    el.setAttribute("aria-checked", String(s.lower_others));
+    settle = Date.now() + 160;
+    render();
+    api("POST", "/api/settings", { lower_others: s.lower_others });
   },
   "all-set": () => { s.all_set_shown = true; render(); api("POST", "/api/settings", { all_set_shown: true }); },
   settings: () => tell({ settings: "" }),

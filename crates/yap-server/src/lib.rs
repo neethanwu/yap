@@ -23,7 +23,7 @@ use yap_core::agents;
 use yap_core::catalog::{self, Catalog, Shelf};
 use yap_core::keys::{self, KeyStore};
 use yap_core::paths::{HOST, Paths};
-use yap_core::providers::{Services, Voice};
+use yap_core::providers::{Browse, Services, Sort, UseCase, Voice};
 use yap_core::settings::{Patch, ProviderId, Settings, VoiceChoice};
 use yap_core::speaker::{Kind, Line, Replaces, Said, Speaker, TryVoice, Who};
 use yap_core::{Error, VERSION};
@@ -107,6 +107,7 @@ pub fn router(ctx: Context, shutdown: CancellationToken) -> Router {
         .route("/api/models", get(models))
         .route("/api/voices", get(voices))
         .route("/api/voices/use", post(use_voice))
+        .route("/api/voices/name", post(name_voice))
         .route("/api/preview", post(preview))
         .route("/api/agents", get(list_agents))
         .route("/api/agents/{id}", post(switch_agent))
@@ -456,6 +457,16 @@ struct ListQuery {
     q: Option<String>,
     #[serde(default)]
     fresh: bool,
+    // Browsing a library: written out, since a flattened struct can't read numbers
+    // from a query string.
+    #[serde(default)]
+    sort: Sort,
+    gender: Option<String>,
+    age: Option<String>,
+    language: Option<String>,
+    use_case: Option<UseCase>,
+    #[serde(default)]
+    page: u32,
 }
 
 impl ListQuery {
@@ -497,7 +508,15 @@ async fn voices(State(app): State<App>, Query(q): Query<ListQuery>) -> Response 
             key.as_deref(),
             settings.choice(p),
             q.shelf.unwrap_or(Shelf::Mine),
-            q.q.as_deref(),
+            &Browse {
+                search: q.q.clone().filter(|s| !s.trim().is_empty()),
+                sort: q.sort,
+                gender: q.gender.clone().filter(|s| !s.is_empty()),
+                age: q.age.clone().filter(|s| !s.is_empty()),
+                language: q.language.clone().filter(|s| !s.is_empty()),
+                use_case: q.use_case,
+                page: q.page,
+            },
             q.fresh,
         )
         .await;
@@ -505,6 +524,47 @@ async fn voices(State(app): State<App>, Query(q): Query<ListQuery>) -> Response 
         Ok(l) => Json(l).into_response(),
         Err(e) => fail(e),
     }
+}
+
+#[derive(Deserialize)]
+struct NameVoice {
+    provider: String,
+}
+
+/// A voice chosen without its name (from the command line, or before yap kept names):
+/// ask the service once and keep it.
+async fn name_voice(State(app): State<App>, Json(b): Json<NameVoice>) -> Response {
+    let p = match provider(&b.provider) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let settings = match app.settings() {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let choice = settings.choice(p);
+    if choice.voice.is_empty() || !choice.voice_name.is_empty() {
+        return Json(app.state()).into_response();
+    }
+    let voice = choice.voice.clone();
+    let key = app.key(p).ok().flatten();
+    let name = match app.ctx.services.voice_name(p, key.as_deref(), &voice).await {
+        Ok(n) if !n.is_empty() => n,
+        Ok(_) => return Json(app.state()).into_response(),
+        Err(e) => return fail(e),
+    };
+    // Only if the voice is still the one asked about.
+    if app.settings().is_ok_and(|s| s.choice(p).voice == voice) {
+        let patch = Patch {
+            service: Some(p),
+            voice_name: Some(name),
+            ..Patch::default()
+        };
+        if let Err(e) = app.change(patch).await {
+            return fail(e);
+        }
+    }
+    Json(app.state()).into_response()
 }
 
 #[derive(Deserialize)]

@@ -136,12 +136,97 @@ pub async fn voices(s: &Services, model: &str) -> Result<Vec<Voice>> {
         .and_then(|m| m.voices)
         .unwrap_or_default()
         .into_iter()
-        .map(|v| Voice {
-            name: v.clone(),
-            id: v,
-            ..Voice::default()
+        .map(|id| {
+            let (name, gender, description) = match known(&id) {
+                Some((g, d)) => (title(&id), Some(g.to_string()), d.to_string()),
+                None => (id.clone(), None, String::new()),
+            };
+            Voice {
+                id,
+                name,
+                gender,
+                description,
+                ..Voice::default()
+            }
         })
         .collect())
+}
+
+pub fn voice_name(id: &str) -> String {
+    if known(id).is_some() {
+        title(id)
+    } else {
+        id.into()
+    }
+}
+
+/// "sarah" → "Sarah".
+fn title(id: &str) -> String {
+    let mut c = id.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+/// OpenRouter lists voice ids only. For the voices people meet first, the vendors say
+/// what they sound like: ElevenLabs' default voices and Google's Gemini voices.
+fn known(id: &str) -> Option<(&'static str, &'static str)> {
+    Some(match id.to_lowercase().as_str() {
+        // ElevenLabs
+        "sarah" => ("Female", "Mature, reassuring, confident"),
+        "laura" => ("Female", "Enthusiast, quirky"),
+        "alice" => ("Female", "Clear, engaging educator"),
+        "matilda" => ("Female", "Knowledgeable, professional"),
+        "jessica" => ("Female", "Playful, bright, warm"),
+        "bella" => ("Female", "Professional, bright, warm"),
+        "lily" => ("Female", "Velvety actress"),
+        "george" => ("Male", "Warm, captivating storyteller"),
+        "charlie" => ("Male", "Deep, confident, energetic"),
+        "callum" => ("Male", "Husky trickster"),
+        "harry" => ("Male", "Fierce warrior"),
+        "liam" => ("Male", "Energetic social media creator"),
+        "will" => ("Male", "Relaxed optimist"),
+        "eric" => ("Male", "Smooth, trustworthy"),
+        "chris" => ("Male", "Charming, down-to-earth"),
+        "brian" => ("Male", "Deep, resonant, comforting"),
+        "daniel" => ("Male", "Steady broadcaster"),
+        "bill" => ("Male", "Wise, mature, balanced"),
+        "roger" => ("Male", "Laid-back, casual, resonant"),
+        "adam" => ("Male", "Dominant, firm"),
+        "river" => ("Neutral", "Relaxed, neutral, informative"),
+        // Gemini
+        "zephyr" => ("Female", "Bright"),
+        "puck" => ("Male", "Upbeat"),
+        "charon" => ("Male", "Informative"),
+        "kore" => ("Female", "Firm"),
+        "fenrir" => ("Male", "Excitable"),
+        "leda" => ("Female", "Youthful"),
+        "orus" => ("Male", "Firm"),
+        "aoede" => ("Female", "Breezy"),
+        "callirrhoe" => ("Female", "Easy-going"),
+        "autonoe" => ("Female", "Bright"),
+        "enceladus" => ("Male", "Breathy"),
+        "iapetus" => ("Male", "Clear"),
+        "umbriel" => ("Male", "Easy-going"),
+        "algieba" => ("Male", "Smooth"),
+        "despina" => ("Female", "Smooth"),
+        "erinome" => ("Female", "Clear"),
+        "algenib" => ("Male", "Gravelly"),
+        "rasalgethi" => ("Male", "Informative"),
+        "laomedeia" => ("Female", "Upbeat"),
+        "achernar" => ("Female", "Soft"),
+        "alnilam" => ("Male", "Firm"),
+        "schedar" => ("Male", "Even"),
+        "gacrux" => ("Female", "Mature"),
+        "pulcherrima" => ("Female", "Forward"),
+        "achird" => ("Male", "Friendly"),
+        "zubenelgenubi" => ("Male", "Casual"),
+        "vindemiatrix" => ("Female", "Gentle"),
+        "sadachbia" => ("Male", "Lively"),
+        "sadaltager" => ("Male", "Knowledgeable"),
+        "sulafat" => ("Female", "Warm"),
+        _ => return None,
+    })
 }
 
 pub async fn check_key(s: &Services, key: &str) -> Result<()> {

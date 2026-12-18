@@ -39,6 +39,8 @@ function fill(el, ...children) {
  * the page for a moment, which drops focus. Note it before, put it back after.
  */
 function keepFocus(render) {
+  // Pass an anonymous function: inside a named one, its own name means the unwrapped
+  // render, and event handlers built there would lose focus on every keystroke.
   return (...args) => {
     const active = document.activeElement;
     const caret = active && typeof active.selectionStart === "number"
@@ -167,8 +169,21 @@ const TRY_LINE = "Done. The tests pass, and I left one question in the PR.";
 let state = null;
 /** The voice, as the speaker events tell it. Never carries what was said. */
 const live = { speaking: null, project: null, waiting: 0, id: null };
-/** Lines this page asked for, to hear a voice: id → voice id. */
+/** Lines this page asked for, to hear a voice: id → voice id, or "" for "Say it". */
 const previews = new Map();
+/**
+ * Lines asked for whose id hasn't come back yet. The speaker can announce a line
+ * before the request that asked for it returns, so its event claims the oldest.
+ */
+const asked = [];
+
+/** Note a preview's id, from whichever arrives first: the reply or the event. */
+function claim(id, voice) {
+  if (previews.has(id)) return;
+  const i = asked.indexOf(voice);
+  if (i >= 0) asked.splice(i, 1);
+  previews.set(id, voice);
+}
 
 const ui = {
   viewing: null, // the service shown in the detail panel
@@ -182,14 +197,18 @@ const ui = {
   busyAgents: new Set(),
   playing: null, // voice id being previewed
   tryText: TRY_LINE,
+  serviceMenu: false,
+  naming: new Set(), // services whose voice name was asked for
   skill: "",
 };
 
 const panel = {
   open: false,
+  p: null, // the service being browsed
   shelf: "mine",
   query: "",
-  filter: "All",
+  sort: "official",
+  picks: {},
   selected: null, // a Voice
   speed: 1,
   library: null, // Listed<Voice> for the current query
@@ -252,16 +271,39 @@ async function loadSkill() {
   try {
     ui.skill = (await api("GET", "/api/skill")).skill;
     $("skill").textContent = unwrap(ui.skill);
+    foldSkill();
   } catch {}
 }
 
+/** Long skills fold to a few lines; "Show all" opens them in place. */
+function foldSkill() {
+  const box = $("skill").parentElement;
+  const open = box.classList.contains("open");
+  const folds = open || $("skill").scrollHeight > $("skill").clientHeight + 1;
+  box.classList.toggle("folds", folds && !open);
+  $("skill-more").hidden = !folds;
+}
+$("skill-more").addEventListener("click", (e) => {
+  const box = $("skill").parentElement;
+  const open = box.classList.toggle("open");
+  e.target.textContent = open ? "Show less" : "Show all";
+  e.target.setAttribute("aria-expanded", String(open));
+  if (!open) box.closest(".skill").scrollIntoView({ block: "nearest" });
+  foldSkill();
+});
+addEventListener("resize", () => $("skill").textContent && foldSkill());
+
 // ---- Voice card ------------------------------------------------------------------------
 
+/** An agent is speaking, not a preview from this page. */
 function nowSpeaking() {
   return live.speaking && !previews.has(live.id);
 }
 
-const renderVoice = keepFocus(function renderVoice() {
+/** "Say it" is playing the line in the box. */
+const sayingIt = () => live.speaking && previews.get(live.id) === "";
+
+const renderVoice = keepFocus(function () {
   if (!state) return;
   const el = $("voice");
   const p = provider();
@@ -270,7 +312,7 @@ const renderVoice = keepFocus(function renderVoice() {
 
   const top = h("div", { class: "top" },
     h("div", { class: "card-title" }, "Voice"),
-    h("button", { class: "chip", type: "button", disabled: !hasKey(p), onclick: openPanel }, "All voices"),
+    h("button", { class: "chip", type: "button", disabled: !hasKey(p), onclick: () => openPanel() }, "All voices"),
   );
 
   let body;
@@ -302,6 +344,11 @@ const renderVoice = keepFocus(function renderVoice() {
     body.lastChild.classList.remove("live-mark");
   } else {
     const info = voiceInfo(p, s.voice);
+    // A voice chosen without its name (from the command line): ask the service once.
+    if (!info && !s.voice_name && s.voice && !ui.naming.has(p)) {
+      ui.naming.add(p);
+      api("POST", "/api/voices/name", { provider: p }).catch(() => {});
+    }
     const about = info ? [tone(info.description), info.accent].filter(Boolean).join(" · ") : "";
     const others = (ui.mine[p]?.items || []).filter((v) => v.id !== s.voice).slice(0, 3);
     body = h("div", { class: "body-row" },
@@ -311,22 +358,34 @@ const renderVoice = keepFocus(function renderVoice() {
           about && h("div", { class: "voice-about" }, about),
         ),
         h("div", { class: "chips" },
-          h("span", { class: "chip" }, s.name),
+          h("span", { class: "service-pick" },
+            h("button", {
+              class: "chip",
+              type: "button",
+              "aria-haspopup": "menu",
+              "aria-expanded": String(ui.serviceMenu),
+              title: "Switch service",
+              onclick: (e) => {
+                e.stopPropagation();
+                ui.serviceMenu = !ui.serviceMenu;
+                renderVoice();
+              },
+            }, s.name, icon.chevron()),
+            ui.serviceMenu && serviceMenu(),
+          ),
           h("span", { class: "chip" }, s.model_name || s.model),
           h("span", { class: "chip" }, speedLabel(state.speed)),
         ),
       ),
       others.length > 0 && h("div", { class: "others" },
         h("div", { class: "label" }, "Also in your library"),
-        others.map((v) => h("button", {
-          class: `other${ui.playing === v.id ? " playing" : ""}`,
-          type: "button",
-          title: `Hear ${v.name}`,
-          onclick: () => preview(v),
-        },
-          ui.playing === v.id ? icon.live(16, 13, "#fff", "#FFFFFF80") : icon.play16(),
-          h("span", { class: "name ellipsis" }, v.name),
-          h("span", { class: "about ellipsis" }, short(tone(v.description))),
+        others.map((v) => h("div", { class: `other${ui.playing === v.id ? " playing" : ""}` },
+          h("button", { class: "hear", type: "button", title: `Hear ${v.name}`, onclick: () => preview(v) },
+            ui.playing === v.id ? icon.live(16, 13, "#fff", "#FFFFFF80") : icon.play16(),
+            h("span", { class: "name ellipsis" }, v.name),
+            h("span", { class: "about ellipsis" }, short(tone(v.description))),
+          ),
+          h("button", { class: "use", type: "button", onclick: () => useOther(v) }, "Use"),
         )),
       ),
     );
@@ -350,13 +409,53 @@ const renderVoice = keepFocus(function renderVoice() {
       onkeydown: (e) => e.key === "Enter" && sayIt(),
     });
     if (document.activeElement !== ui.tryInput) ui.tryInput.value = ui.tryText;
+    // While the line plays it stays in the box, and the button stops it.
     bottom = h("div", { class: `try${firstRun ? " off" : ""}` },
       ui.tryInput,
-      h("button", { class: "button-light", type: "button", onclick: sayIt }, icon.playButton(), "Say it"),
+      sayingIt()
+        ? h("button", { class: "button-light", type: "button", onclick: stop }, icon.stop(), "Stop")
+        : h("button", { class: "button-light", type: "button", onclick: sayIt }, icon.playButton(), "Say it"),
     );
   }
   fill(el, top, body, bottom);
 });
+
+/** The voice card's service menu: each service with the voice it would use. */
+function serviceMenu() {
+  return h("div", { class: "menu", role: "menu", onclick: (e) => e.stopPropagation() },
+    PROVIDER_ORDER.filter((id) => state.services[id]).map((id) => {
+      const s = service(id);
+      const keyed = hasKey(id);
+      const on = id === provider();
+      return h("button", {
+        class: `menu-item${on ? " on" : ""}`,
+        type: "button",
+        role: "menuitemradio",
+        "aria-checked": String(on),
+        onclick: () => {
+          ui.serviceMenu = false;
+          if (!keyed) goTo(`#key-${id}`);
+          else if (!s.voice) openPanel(id);
+          else if (!on) change({ provider: id });
+          else renderVoice();
+        },
+      },
+        h("span", { class: "value ellipsis" }, s.name),
+        h("span", { class: "note" }, !keyed ? "Add a key" : voiceInfo(id, s.voice)?.name || s.voice_name || (id === "openrouter" && s.voice) || (s.voice ? "" : "Pick a voice")),
+        h("span", { class: "check" }, on && icon.check()),
+      );
+    }));
+}
+
+/** Switch to a voice from the short list, at the current speed. */
+async function useOther(v) {
+  try {
+    state = await api("POST", "/api/voices/use", { provider: provider(), voice: v, speed: state.speed });
+    renderAll();
+  } catch (e) {
+    toast(e.message);
+  }
+}
 
 /** "Deep, resonant and comforting" → "Deep, resonant": short enough for a side list. */
 function short(description = "") {
@@ -366,13 +465,17 @@ function short(description = "") {
 
 async function sayIt() {
   const text = (ui.tryText || "").trim() || TRY_LINE;
+  asked.push("");
   try {
     const said = await api("POST", "/api/preview", { text });
     if (said.status === "sound_off") toast("Sound is off. Turn it on from the menu bar.");
-    else previews.set(said.id, null);
+    else claim(said.id, "");
   } catch (e) {
     toast(e.message);
   }
+  const i = asked.indexOf("");
+  if (i >= 0) asked.splice(i, 1);
+  renderVoice();
 }
 
 async function stop() {
@@ -384,6 +487,7 @@ async function preview(v, p = provider()) {
   ui.playing = v.id;
   renderVoice();
   if (panel.open) renderPanel();
+  asked.push(v.id);
   try {
     const said = await api("POST", "/api/preview", {
       provider: p,
@@ -396,12 +500,14 @@ async function preview(v, p = provider()) {
       toast("Sound is off. Turn it on from the menu bar.");
       ui.playing = null;
     } else {
-      previews.set(said.id, v.id);
+      claim(said.id, v.id);
     }
   } catch (e) {
     ui.playing = null;
     toast(e.message);
   }
+  const i = asked.indexOf(v.id);
+  if (i >= 0) asked.splice(i, 1);
   renderVoice();
   if (panel.open) renderPanel();
 }
@@ -566,7 +672,7 @@ function viewProvider(p) {
   renderDetail();
 }
 
-const renderDetail = keepFocus(function renderDetail() {
+const renderDetail = keepFocus(function () {
   if (!state) return;
   const p = ui.viewing || provider();
   const s = service(p);
@@ -710,6 +816,10 @@ document.addEventListener("click", () => {
     ui.menuOpen = false;
     renderDetail();
   }
+  if (ui.serviceMenu) {
+    ui.serviceMenu = false;
+    renderVoice();
+  }
 });
 
 async function saveKey() {
@@ -747,13 +857,30 @@ async function removeKey() {
 }
 
 // ---- Voice panel -----------------------------------------------------------------------
+// Any service with a key can be browsed here; using a voice from another service
+// switches to that service. "Yours" is the account's voices (for OpenRouter, the
+// model's); "Discover" browses the service's library by order and filters, so nobody
+// has to guess what to search for.
 
-function openPanel() {
-  const p = provider();
+const SORTS = [["official", "Official"], ["trending", "Trending"], ["popular", "Popular"], ["newest", "Newest"]];
+const PICKS = {
+  gender: ["Any gender", [["female", "Female"], ["male", "Male"], ["neutral", "Neutral"]]],
+  age: ["Any age", [["young", "Young"], ["middle_aged", "Middle aged"], ["old", "Old"]]],
+  language: ["Any language", [["en", "English"], ["zh", "Chinese"], ["ja", "Japanese"], ["ko", "Korean"],
+    ["es", "Spanish"], ["fr", "French"], ["de", "German"], ["pt", "Portuguese"], ["it", "Italian"],
+    ["hi", "Hindi"], ["ru", "Russian"], ["ar", "Arabic"]]],
+  use_case: ["Any use", [["conversational", "Conversational"], ["narration", "Narration"],
+    ["characters", "Characters"], ["educational", "Educational"], ["social_media", "Social media"]]],
+};
+const NO_PICKS = { gender: "", age: "", language: "", use_case: "" };
+
+function openPanel(p = provider()) {
   panel.open = true;
+  panel.p = p;
   panel.shelf = "mine";
   panel.query = "";
-  panel.filter = "All";
+  panel.sort = "official";
+  panel.picks = { ...NO_PICKS };
   panel.library = null;
   panel.speed = state.speed;
   panel.selected = voiceInfo(p, service(p).voice) || null;
@@ -773,58 +900,108 @@ function panelKeys(e) {
   if (e.key === "Escape") closePanel();
 }
 
+/** Browse another service. */
+function browse(p) {
+  if (p === panel.p) return;
+  panel.p = p;
+  panel.shelf = "mine";
+  panel.query = "";
+  panel.library = null;
+  panel.selected = voiceInfo(p, service(p).voice) || null;
+  if (!ui.mine[p]) loadMine(p);
+  renderPanel();
+}
+
 let searchTimer;
 function onSearch(value) {
   panel.query = value;
   if (panel.shelf === "library") {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(loadLibrary, 350);
+    searchTimer = setTimeout(() => loadLibrary(), 350);
   }
   renderPanel();
 }
 
-async function loadLibrary(fresh = false) {
-  const p = provider();
+/** What the library is asked: the same question gets the same answer. */
+function libraryAsk() {
+  const ask = new URLSearchParams({ provider: panel.p, shelf: "library", sort: panel.sort });
   const q = panel.query.trim();
+  if (q) ask.set("q", q);
+  for (const [k, v] of Object.entries(panel.picks)) if (v) ask.set(k, v);
+  return ask.toString();
+}
+
+/** Load the library's first page, or with `more` the next one. */
+async function loadLibrary({ fresh = false, more = false } = {}) {
+  const ask = libraryAsk();
+  const page = more ? (panel.library?.page ?? 0) + 1 : 0;
   panel.loading = true;
+  if (!more && panel.library?.ask !== ask) panel.library = { items: [], ask };
   renderPanel();
   try {
-    const listed = await api("GET", `/api/voices?provider=${p}&shelf=library${q ? `&q=${encodeURIComponent(q)}` : ""}${fresh ? "&fresh=true" : ""}`);
+    const listed = await api("GET", `/api/voices?${ask}&page=${page}${fresh ? "&fresh=true" : ""}`);
     // Only the answer to the latest question counts.
-    if (q === panel.query.trim()) panel.library = { ...listed, query: q };
+    if (ask === libraryAsk()) {
+      const items = more ? [...(panel.library?.items || []), ...listed.items] : listed.items;
+      panel.library = { ...listed, items, ask, page, more: listed.items.length >= 30 };
+    }
   } catch (e) {
-    panel.library = { items: [], error: e.message, query: q };
+    if (ask === libraryAsk()) panel.library = { items: more ? panel.library?.items || [] : [], error: e.message, ask, page };
   }
   panel.loading = false;
   renderPanel();
 }
 
-const FILTERS = {
-  All: () => true,
-  Female: (v) => /^f/i.test(v.gender || ""),
-  Male: (v) => /^m/i.test(v.gender || ""),
-  American: (v) => /americ/i.test(v.accent || ""),
-  British: (v) => /brit|english/i.test(v.accent || ""),
-  Calm: (v) => /calm|relax|sooth|gentle|soft|steady|laid|reassur|smooth/i.test(v.description),
-  Expressive: (v) => /express|energ|playful|enthus|bright|dramatic|animated|quirky|fierce/i.test(v.description),
-};
-
+/** Your voices, narrowed by the search and the same filters the library takes. */
 function shown() {
-  const p = provider();
-  const listed = panel.shelf === "mine" ? ui.mine[p] : panel.library;
-  let items = listed?.items || [];
-  if (panel.shelf === "mine" && panel.query.trim()) {
-    const q = panel.query.trim().toLowerCase();
-    items = items.filter((v) => `${v.name} ${v.description} ${v.accent || ""}`.toLowerCase().includes(q));
-  }
-  return { listed, items: items.filter(FILTERS[panel.filter]) };
+  const p = panel.p;
+  if (panel.shelf === "library") return { listed: panel.library, items: panel.library?.items || [] };
+  const listed = ui.mine[p];
+  const q = panel.query.trim().toLowerCase();
+  const { gender, age, language, use_case } = panel.picks;
+  const has = (field, want) => !want || (field || "").toLowerCase().replace(/[\s-]/g, "_").startsWith(want);
+  const items = (listed?.items || []).filter((v) =>
+    (!q || `${v.name} ${v.description} ${v.accent || ""} ${v.language || ""}`.toLowerCase().includes(q))
+    && has(v.gender, gender) && has(v.age, age) && has(v.use_case, use_case)
+    && (!language || (v.language || "").toLowerCase().includes(language)));
+  return { listed, items };
 }
 
-const renderPanel = keepFocus(function renderPanel() {
+/** 1234567 → "1.2M". */
+function count(n) {
+  if (n == null) return null;
+  if (n >= 1e6) return `${Number((n / 1e6).toFixed(1))}M`;
+  if (n >= 1e3) return `${Math.round(n / 1e3)}K`;
+  return String(n);
+}
+
+/** A select that looks like a chip: it reads as set once it has a value. */
+function pick(name) {
+  const [any, options] = PICKS[name];
+  const value = panel.picks[name];
+  return h("label", { class: `pick${value ? " on" : ""}` },
+    h("select", {
+      "aria-label": any.replace("Any ", ""),
+      onchange: (e) => {
+        panel.picks[name] = e.target.value;
+        if (panel.shelf === "library") loadLibrary();
+        renderPanel();
+      },
+    },
+      h("option", { value: "", selected: !value }, any),
+      options.map(([v, label]) => h("option", { value: v, selected: v === value }, label)),
+    ),
+    icon.chevron(),
+  );
+}
+
+const renderPanel = keepFocus(function () {
   if (!panel.open || !state) return;
-  const p = provider();
+  const p = panel.p;
   const s = service(p);
   const mine = ui.mine[p];
+  const onlyMine = p === "openrouter"; // its voices come with the model
+  if (onlyMine) panel.shelf = "mine";
   const { listed, items } = shown();
 
   panel.searchInput ||= h("input", {
@@ -834,7 +1011,7 @@ const renderPanel = keepFocus(function renderPanel() {
   });
   panel.searchInput.placeholder = panel.shelf === "mine"
     ? `Search ${mine?.items?.length ?? ""} voices`.replace("  ", " ")
-    : `Search all of ${s.name}, community included`;
+    : "Search, like “calm narrator”";
   if (document.activeElement !== panel.searchInput) panel.searchInput.value = panel.query;
 
   panel.sampleInput ||= h("input", {
@@ -849,79 +1026,94 @@ const renderPanel = keepFocus(function renderPanel() {
   panel.sampleInput.placeholder = "Hi, I'm … This is how I'll sound.";
   if (document.activeElement !== panel.sampleInput) panel.sampleInput.value = panel.sample;
 
-  const segment = (shelf, label, count) => h("button", {
-    class: `segment${panel.shelf === shelf ? " on" : ""}`,
+  const services = h("div", { class: "segments services", role: "tablist", "aria-label": "Speech service" },
+    PROVIDER_ORDER.filter((id) => state.services[id]).map((id) => {
+      const keyed = hasKey(id);
+      return h("button", {
+        class: `segment${id === p ? " on" : ""}${keyed ? "" : " faint"}`,
+        type: "button",
+        role: "tab",
+        "aria-selected": String(id === p),
+        title: keyed ? null : `Add a ${service(id).name} key first`,
+        onclick: () => (keyed ? browse(id) : (closePanel(), goTo(`#key-${id}`))),
+      }, service(id).name, !keyed && h("span", { class: "count" }, "Add key"));
+    }));
+
+  const shelf = (id, label, n) => h("button", {
+    class: `shelf${panel.shelf === id ? " on" : ""}`,
     type: "button",
+    role: "tab",
+    "aria-selected": String(panel.shelf === id),
     onclick: () => {
-      panel.shelf = shelf;
+      if (panel.shelf === id) return;
+      panel.shelf = id;
       panel.query = "";
-      panel.filter = "All";
-      if (shelf === "library" && !panel.library) loadLibrary();
+      if (id === "library" && panel.library?.ask !== libraryAsk()) loadLibrary();
       renderPanel();
     },
-  }, label, count != null && h("span", { class: "count" }, count));
+  }, label, n != null && h("span", { class: "count" }, n));
 
   const head = h("div", { class: "head" },
     h("div", { class: "card-head" },
       h("div", { class: "card-title", id: "panel-title" }, "Choose a voice"),
       h("button", { class: "close", type: "button", "aria-label": "Close", onclick: closePanel }, icon.close()),
     ),
+    services,
+    onlyMine
+      ? h("div", { class: "shelves" }, h("span", { class: "shelf on" }, `Voices of ${s.model_name || s.model}`))
+      : h("div", { class: "shelves", role: "tablist" },
+        shelf("mine", "Yours", mine?.items?.length),
+        shelf("library", "Discover"),
+      ),
     h("div", { class: "tools" },
-      h("div", { class: "segments", role: "tablist" },
-        segment("mine", "Your voices", mine?.items?.length),
-        segment("library", `${s.name} library`),
-      ),
-      h("label", { class: "search" }, icon.search(), panel.searchInput),
-      h("div", { class: "filters" }, Object.keys(FILTERS).map((f) => h("button", {
-        class: `filter${panel.filter === f ? " on" : ""}`,
+      panel.shelf === "library" && h("div", { class: "filters" }, SORTS.map(([id, label]) => h("button", {
+        class: `filter${panel.sort === id ? " on" : ""}`,
         type: "button",
-        "aria-pressed": String(panel.filter === f),
+        "aria-pressed": String(panel.sort === id),
         onclick: () => {
-          panel.filter = f;
-          renderPanel();
+          panel.sort = id;
+          loadLibrary();
         },
-      }, f))),
-      h("label", { class: "sample" },
-        h("span", { class: "label caption" }, "Previews say"),
-        panel.sampleInput,
-        panel.sample && h("button", {
-          class: "small-button",
-          type: "button",
-          onclick: () => {
-            panel.sample = "";
-            localStorage.removeItem("yap.sample");
-            renderPanel();
-          },
-        }, "Reset"),
-      ),
+      }, label))),
+      !onlyMine && h("div", { class: "picks" }, Object.keys(PICKS).map(pick)),
+      h("label", { class: "search" }, icon.search(), panel.searchInput),
     ),
   );
 
   // List caption
+  const picked = Object.entries(panel.picks).filter(([, v]) => v)
+    .map(([k, v]) => PICKS[k][1].find(([id]) => id === v)?.[1].toLowerCase());
   let caption;
   if (panel.shelf === "mine") {
     caption = h("div", { class: `list-caption${!mine ? " loading" : ""}` },
-      h("span", {}, "Yours, newest first"),
-      mine && h("button", { class: "right", type: "button", title: "Ask again", onclick: () => loadMine(p, true) },
+      h("span", {}, onlyMine ? `Voices of ${s.model_name || s.model}` : "Yours, newest first"),
+      mine && !onlyMine && h("button", { class: "right", type: "button", title: "Ask again", onclick: () => loadMine(p, true) },
         icon.refresh(), mine.source === "live" ? "Updated just now" : `Updated ${ago(mine.age_secs)}`),
     );
-  } else if (panel.library?.query) {
-    caption = h("div", { class: `list-caption${panel.loading ? " loading" : ""}` },
-      h("span", {}, `Results for “${panel.library.query}”`),
-      h("span", { class: "right" }, "Using one adds it to your voices"),
-    );
   } else {
+    const order = { official: `From ${s.name}`, trending: "Trending", popular: "Most used", newest: "Newest" }[panel.sort];
+    const what = panel.query.trim() ? `Results for “${panel.query.trim()}”` : [order, ...picked].join(", ");
     caption = h("div", { class: `list-caption${panel.loading ? " loading" : ""}` },
-      h("span", {}, `From ${s.name}`),
-      h("span", { class: "right" }, "Search to find community voices"),
+      h("span", { class: "ellipsis" }, what),
+      h("span", { class: "right" }, panel.sort === "official" && !panel.query.trim()
+        ? `${s.name}'s own voices` : "Includes community voices"),
     );
   }
 
-  const current = s.voice;
+  const current = p === provider() ? service(p).voice : null;
+  // The voice in use starts out chosen, once its list has arrived.
+  if (!panel.selected && current) panel.selected = items.find((v) => v.id === current) || null;
   const rows = items.map((v) => {
     const playing = ui.playing === v.id;
     const selected = panel.selected?.id === v.id;
-    const where = [v.accent, v.gender?.[0]?.toUpperCase()].filter(Boolean).join(" · ");
+    // A short description leads ("Warm, captivating storyteller"); a long one, as
+    // community voices often write, goes after the facts. Links say nothing here.
+    const said = /^https?:\/\//.test(v.description || "") ? "" : tone(v.description);
+    const facts = [
+      v.gender, v.age, v.accent || v.language?.toUpperCase(), v.use_case,
+      v.uses != null && `${count(v.uses)} ${panel.p === "elevenlabs" ? "users" : "uses"}`,
+    ];
+    const about = (said.length <= 40 ? [said, ...facts] : [...facts, said]).filter(Boolean).join(" · ");
     return h("div", {
       class: `voice-row${selected ? " on" : ""}${playing ? " playing" : ""}`,
       role: "option",
@@ -931,12 +1123,12 @@ const renderPanel = keepFocus(function renderPanel() {
         panel.selected = v;
         renderPanel();
       },
-      ondblclick: () => preview(v),
+      ondblclick: () => useVoice(v),
       onkeydown: (e) => {
         if (e.key === "Enter") useVoice(v);
         if (e.key === " ") {
           e.preventDefault();
-          preview(v);
+          preview(v, p);
         }
       },
     },
@@ -947,50 +1139,76 @@ const renderPanel = keepFocus(function renderPanel() {
         onclick: (e) => {
           e.stopPropagation();
           panel.selected = v;
-          preview(v);
+          preview(v, p);
         },
       }, playing ? icon.live(20, 16, "#314DE9", "#314DE980") : icon.play20()),
-      h("span", { class: "name" }, v.name),
-      h("span", { class: "about" }, tone(v.description)),
-      where && h("span", { class: "where" }, where),
+      h("span", { class: "words" },
+        h("span", { class: "name" }, v.name),
+        about && h("span", { class: "about" }, about),
+      ),
       h("span", { class: "check" }, v.id === current && icon.check()),
     );
   });
 
   let empty = null;
-  if (listed && !items.length && !(panel.shelf === "library" && panel.loading)) {
+  const busy = panel.shelf === "library" && panel.loading;
+  if (busy && !items.length) empty = h("div", { class: "empty faint" }, "Finding voices…");
+  else if (listed && !items.length) {
     empty = h("div", { class: "empty" }, panel.shelf === "mine"
-      ? (panel.query || panel.filter !== "All" ? "No voices match." : `No voices in your ${s.name} account yet. Find one in the library.`)
-      : (panel.library?.query ? "Nothing found. Try other words." : "Search to find voices."));
+      ? (panel.query || picked.length ? "No voices match." : `No voices in your ${s.name} account yet. Find one in Discover.`)
+      : "Nothing found. Try another filter or other words.");
   }
+  const more = panel.shelf === "library" && panel.library?.more && h("button", {
+    class: "more-voices",
+    type: "button",
+    disabled: busy,
+    onclick: () => loadLibrary({ more: true }),
+  }, busy ? "Loading…" : "Show more");
 
   const list = h("div", { class: "list", role: "listbox", "aria-labelledby": "panel-title" },
     caption,
     listed?.error && h("div", { class: "problem" }, listed.error),
     rows,
     empty,
+    more,
   );
 
   const chosen = panel.selected;
   const same = chosen && chosen.id === current && panel.speed === state.speed;
   const foot = h("div", { class: "foot" },
-    h("div", { class: "speed" },
-      h("span", {}, "Speed"),
-      h("div", { class: "segments" }, SPEEDS.map((sp) => h("button", {
-        class: `segment${panel.speed === sp ? " on" : ""}`,
+    h("label", { class: "sample" },
+      h("span", { class: "label" }, "Previews say"),
+      panel.sampleInput,
+      panel.sample && h("button", {
+        class: "small-button",
         type: "button",
         onclick: () => {
-          panel.speed = sp;
+          panel.sample = "";
+          localStorage.removeItem("yap.sample");
           renderPanel();
         },
-      }, speedLabel(sp)))),
+      }, "Reset"),
     ),
-    h("button", {
-      class: "button-dark",
-      type: "button",
-      disabled: !chosen || same || panel.using,
-      onclick: () => useVoice(chosen),
-    }, panel.using ? "Adding…" : chosen ? `Use ${chosen.name}` : "Pick a voice"),
+    h("div", { class: "controls" },
+      h("div", { class: "speed" },
+        h("span", {}, "Speed"),
+        h("div", { class: "segments" }, SPEEDS.map((sp) => h("button", {
+          class: `segment${panel.speed === sp ? " on" : ""}`,
+          type: "button",
+          onclick: () => {
+            panel.speed = sp;
+            renderPanel();
+          },
+        }, speedLabel(sp)))),
+      ),
+      h("button", {
+        class: "button-dark",
+        type: "button",
+        disabled: !chosen || same || panel.using,
+        title: chosen ? `Use ${chosen.name}` : null,
+        onclick: () => useVoice(chosen),
+      }, panel.using ? "Adding…" : chosen ? `Use ${chosen.name}` : "Pick a voice"),
+    ),
   );
 
   const root = $("panel-root");
@@ -1007,11 +1225,12 @@ const renderPanel = keepFocus(function renderPanel() {
 
 async function useVoice(v) {
   if (!v) return;
+  const p = panel.p;
   panel.using = true;
   renderPanel();
   try {
-    state = await api("POST", "/api/voices/use", { provider: provider(), voice: v, speed: panel.speed });
-    if (v.owner) loadMine(provider(), true);
+    state = await api("POST", "/api/voices/use", { provider: p, voice: v, speed: panel.speed });
+    if (v.owner) loadMine(p, true);
     panel.using = false;
     closePanel();
     renderAll();
@@ -1107,6 +1326,7 @@ function onSpeaker(e) {
       live.waiting = e.waiting;
       break;
     case "speaking":
+      if (!previews.has(e.id) && asked.length) claim(e.id, asked[0]);
       live.speaking = e.agent;
       live.project = e.project || null;
       live.waiting = e.waiting;

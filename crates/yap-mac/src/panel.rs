@@ -46,6 +46,8 @@ pub struct Panel {
     monitor: RefCell<Option<Retained<AnyObject>>>,
     /// When it last closed: a click on the icon that closed it shouldn't open it again.
     closed_at: Cell<Option<Instant>>,
+    /// The menu bar icon it hangs from, lit while the panel shows.
+    icon: RefCell<Option<Retained<NSStatusBarButton>>>,
 }
 
 impl Panel {
@@ -93,6 +95,7 @@ impl Panel {
             panel,
             monitor: RefCell::default(),
             closed_at: Cell::new(None),
+            icon: RefCell::default(),
         }
     }
 
@@ -156,6 +159,8 @@ impl Panel {
         self.panel
             .setFrameOrigin(NSPoint::new(x.round(), y.round()));
         self.panel.makeKeyAndOrderFront(None);
+        under.highlight(true);
+        *self.icon.borrow_mut() = Some(Retained::from(under));
         // The shadow follows the glass's rounded corners, not the square window.
         self.panel.invalidateShadow();
 
@@ -169,10 +174,23 @@ impl Panel {
         }
     }
 
+    /// Light the icon again. The button drops its own highlight when the click that
+    /// opened the panel ends, so this runs once more right after.
+    pub fn relight(&self) {
+        if self.panel.isVisible()
+            && let Some(icon) = self.icon.borrow().as_ref()
+        {
+            icon.highlight(true);
+        }
+    }
+
     /// Hide it. Returns whether it was showing.
     pub fn close(&self) -> bool {
         if let Some(m) = self.monitor.borrow_mut().take() {
             unsafe { NSEvent::removeMonitor(&m) };
+        }
+        if let Some(icon) = self.icon.borrow_mut().take() {
+            icon.highlight(false);
         }
         let shown = self.panel.isVisible();
         if shown {

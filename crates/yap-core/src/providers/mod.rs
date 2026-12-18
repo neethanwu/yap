@@ -76,12 +76,73 @@ pub struct Voice {
     pub gender: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// "Young", "Middle aged", "Old".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age: Option<String>,
+    /// What it is made for: "Conversational", "Narration"…
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_case: Option<String>,
+    /// How many people use it, as the service counts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uses: Option<u64>,
     /// A sample the service hosts, so previews don't spend the user's credits.
     pub preview: Option<String>,
     /// For a library voice: who shared it. It is added to the user's voices before use.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
 }
+
+/// How to browse a service's library: an order and a few filters, the ones every
+/// library here can answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Browse {
+    /// Words to search for.
+    pub search: Option<String>,
+    pub sort: Sort,
+    /// female, male, neutral
+    pub gender: Option<String>,
+    /// young, middle_aged, old
+    pub age: Option<String>,
+    /// An ISO 639-1 code: en, zh, ja…
+    pub language: Option<String>,
+    pub use_case: Option<UseCase>,
+    /// From 0.
+    pub page: u32,
+}
+
+impl Browse {
+    /// The first page of the service's own voices, the one list worth keeping.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    /// The service's own voices.
+    #[default]
+    Official,
+    /// What the service ranks up now.
+    Trending,
+    /// Most used.
+    Popular,
+    Newest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UseCase {
+    Conversational,
+    Narration,
+    Characters,
+    Educational,
+    SocialMedia,
+}
+
+/// Library pages are this long.
+pub const PAGE: u32 = 30;
 
 /// A model as the service lists it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -163,21 +224,35 @@ impl Services {
         }
     }
 
-    /// Voices beyond the user's own. Without a query, only the service's own voices;
-    /// community voices appear only when the user searches for them.
+    /// Voices beyond the user's own. The first list is the service's own voices;
+    /// community voices come in with another order, a filter or a search.
     pub async fn library(
         &self,
         p: ProviderId,
         key: Option<&str>,
         query: Option<&str>,
+        browse: &Browse,
     ) -> Result<Vec<Voice>> {
         match p {
             ProviderId::Elevenlabs => {
-                elevenlabs::library(self, key.ok_or(Error::MissingKey(p))?, query).await
+                elevenlabs::library(self, key.ok_or(Error::MissingKey(p))?, query, browse).await
             }
-            ProviderId::Fish => fish::library(self, key.ok_or(Error::MissingKey(p))?, query).await,
+            ProviderId::Fish => {
+                fish::library(self, key.ok_or(Error::MissingKey(p))?, query, browse).await
+            }
             // OpenRouter's voices come with the model.
             ProviderId::Openrouter => Ok(Vec::new()),
+        }
+    }
+
+    /// The name of one voice, for a voice chosen somewhere that didn't say it.
+    pub async fn voice_name(&self, p: ProviderId, key: Option<&str>, id: &str) -> Result<String> {
+        match p {
+            ProviderId::Elevenlabs => {
+                elevenlabs::voice_name(self, key.ok_or(Error::MissingKey(p))?, id).await
+            }
+            ProviderId::Fish => fish::voice_name(self, key.ok_or(Error::MissingKey(p))?, id).await,
+            ProviderId::Openrouter => Ok(openrouter::voice_name(id)),
         }
     }
 
