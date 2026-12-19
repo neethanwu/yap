@@ -127,17 +127,22 @@ fn how_often(h: HowOften) -> (&'static str, &'static str) {
     }
 }
 
-/// The whole skill, for the settings in force now.
-pub fn skill(settings: &Settings) -> String {
+/// What the voice in use understands: its markup and whether `style` works. The last
+/// section of the skill, and what an agent is told again if the voice changes mid-session.
+pub fn voice(settings: &Settings) -> String {
     let provider = settings.provider;
     let model = &settings.choice(provider).model;
-    let markup = Markup::for_model(provider, model);
-    let (often_name, often) = how_often(settings.how_often);
     let style = if style_works(provider, model) {
         "style sets the tone of a whole line, like \"calm\" or \"warm and upbeat\". Use it when the tone matters."
     } else {
         "style has no effect with this voice; leave it out."
     };
+    format!("{}\n{style}", Markup::for_model(provider, model).guide())
+}
+
+/// The whole skill, for the settings in force now.
+pub fn skill(settings: &Settings) -> String {
+    let (often_name, often) = how_often(settings.how_often);
     format!(
         "# You have a voice now
 
@@ -150,6 +155,7 @@ often uses more than one: say the gist out loud while the detail waits on screen
 
 ## Talking well
 - Lead with what matters. A listener can't scroll back.
+- Keep a line short: one or two sentences, about 15 seconds at most. Put the rest on screen.
 - Sound like a person across the desk, not a document read aloud.
 - Names, numbers, paths and code are easier to read than to hear.
 - If you need an answer, end on the question.
@@ -192,9 +198,8 @@ This is the user's hint. You still decide when something is worth saying.
 
 ## Your voice
 {}
-{style}
 ",
-        markup.guide()
+        voice(settings)
     )
 }
 
@@ -202,8 +207,8 @@ This is the user's hint. You still decide when something is worth saying.
 pub const TOOLS: &[&str] = &["speak", "unsay", "voice_status"];
 
 /// The `speak` tool's description: short, because the skill carries the detail.
-pub const SPEAK_DESCRIPTION: &str = "Say something out loud to the user. Write it for the ear: the point first, short, \
-conversational, no markdown, code, paths or URLs. Returns at once and plays in the background; \
+pub const SPEAK_DESCRIPTION: &str = "Say something out loud to the user. Write it for the ear: the point first, one or two \
+sentences, conversational, no markdown, code, paths or URLs. Returns at once and plays in the background; \
 the result gives the line's id, says if you're queued behind another agent, and what became of your earlier lines.";
 
 pub const UNSAY_DESCRIPTION: &str = "Take back your own lines that haven't been heard yet: one by id, or all of them \

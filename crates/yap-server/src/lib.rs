@@ -155,6 +155,7 @@ pub async fn serve(ctx: Context, shutdown: CancellationToken) -> std::io::Result
         .map_err(std::io::Error::other)?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("yap {VERSION} listening on http://{addr}");
+    refresh_skill_files(&ctx);
     let app = router(ctx, shutdown.clone());
     let stopping = shutdown.clone();
     let server = axum::serve(listener, app)
@@ -168,6 +169,22 @@ pub async fn serve(ctx: Context, shutdown: CancellationToken) -> std::io::Result
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         } => Ok(()),
     }
+}
+
+/// Rewrite the skill files of connected agents if this version words the skill
+/// differently, so an update reaches agents that read SKILL.md and not only MCP.
+fn refresh_skill_files(ctx: &Context) {
+    let paths = ctx.paths.clone();
+    tokio::task::spawn_blocking(move || {
+        // A broken settings file is the settings page's to report; leave the files be.
+        let Ok(settings) = Settings::load(&paths.settings()) else {
+            return;
+        };
+        let skill = yap_core::skill::skill(&settings);
+        if let Err(e) = agents::refresh_skills(&agents::Env::detect(&paths), &skill) {
+            tracing::warn!("couldn't refresh the skill files: {e}");
+        }
+    });
 }
 
 /// With "Lower other sounds while speaking" on, other apps fade down when a line starts
@@ -1094,7 +1111,21 @@ fn fail(e: Error) -> Response {
         Error::Service { .. } | Error::Network { .. } => StatusCode::BAD_GATEWAY,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    error(status, &e.to_string())
+    // Only the user can fix these, in settings: agents are told to stop trying.
+    let in_settings = matches!(
+        e,
+        Error::MissingKey(_)
+            | Error::MissingVoice(_)
+            | Error::Service {
+                status: 401 | 403,
+                ..
+            }
+    );
+    let mut body = json!({ "error": e.to_string() });
+    if in_settings {
+        body["fix"] = json!("settings");
+    }
+    (status, Json(body)).into_response()
 }
 
 fn error(status: StatusCode, message: &str) -> Response {
@@ -1377,6 +1408,8 @@ mod tests {
             body["error"],
             "No ElevenLabs key yet. Add one in yap settings."
         );
+        // Agents are told to stop trying until the user fixes it.
+        assert_eq!(body["fix"], "settings");
     }
 
     #[tokio::test]

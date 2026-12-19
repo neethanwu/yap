@@ -14,13 +14,34 @@ use yap_core::skill::{SPEAK_DESCRIPTION, STATUS_DESCRIPTION, UNSAY_DESCRIPTION};
 /// Protocol versions this server speaks, newest first.
 const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// Why the yap server didn't do what was asked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refusal {
+    pub message: String,
+    /// Only the user can fix it, in yap settings (no key, no voice, a key the service
+    /// rejected): trying again won't help until they do.
+    pub user_must_fix: bool,
+}
+
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Refusal {
+            message,
+            user_must_fix: false,
+        }
+    }
+}
+
 /// What the MCP server needs from the rest of yap.
 pub trait Backend {
     /// The skill for the settings in force now.
     fn skill(&self) -> impl Future<Output = String> + Send;
+    /// The skill's "Your voice" section for the settings in force now: what markup the
+    /// voice reads and whether style works.
+    fn voice(&self) -> impl Future<Output = String> + Send;
     /// POST `body` to the local yap server's `path` (starting yap if needed) and return
     /// its answer.
-    fn post(&self, path: &str, body: Value) -> impl Future<Output = Result<Value, String>> + Send;
+    fn post(&self, path: &str, body: Value) -> impl Future<Output = Result<Value, Refusal>> + Send;
     /// An agent session started: get a connection to the voice service ready.
     fn warm(&self) -> impl Future<Output = ()> + Send;
 }
@@ -94,7 +115,7 @@ pub async fn serve<B: Backend>(
     mut output: impl AsyncWrite + Unpin,
 ) -> std::io::Result<()> {
     let mut lines = BufReader::new(input).lines();
-    let mut agent = "Agent".to_string();
+    let mut state = State::default();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
             continue;
@@ -103,13 +124,13 @@ pub async fn serve<B: Backend>(
             Ok(Value::Array(batch)) => {
                 let mut replies = Vec::new();
                 for msg in batch {
-                    if let Some(r) = handle(&backend, &session, &mut agent, msg).await {
+                    if let Some(r) = handle(&backend, &session, &mut state, msg).await {
                         replies.push(r);
                     }
                 }
                 (!replies.is_empty()).then_some(Value::Array(replies))
             }
-            Ok(msg) => handle(&backend, &session, &mut agent, msg).await,
+            Ok(msg) => handle(&backend, &session, &mut state, msg).await,
             Err(e) => Some(failure(Value::Null, -32700, &format!("parse error: {e}"))),
         };
         if let Some(r) = reply {
@@ -122,10 +143,26 @@ pub async fn serve<B: Backend>(
     Ok(())
 }
 
+/// What one session remembers between messages. Never anything the agent said.
+struct State {
+    agent: String,
+    /// The voice section the agent was last told about, to tell it again if it changes.
+    voice: Option<String>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            agent: "Agent".into(),
+            voice: None,
+        }
+    }
+}
+
 async fn handle<B: Backend>(
     backend: &B,
     session: &Session,
-    agent: &mut String,
+    state: &mut State,
     msg: Value,
 ) -> Option<Value> {
     let method = msg["method"].as_str().unwrap_or_default();
@@ -134,7 +171,8 @@ async fn handle<B: Backend>(
     let params = &msg["params"];
     let result = match method {
         "initialize" => {
-            *agent = display_name(params["clientInfo"]["name"].as_str().unwrap_or_default());
+            state.agent = display_name(params["clientInfo"]["name"].as_str().unwrap_or_default());
+            state.voice = Some(backend.voice().await);
             let asked = params["protocolVersion"].as_str().unwrap_or_default();
             let version = VERSIONS
                 .iter()
@@ -153,9 +191,9 @@ async fn handle<B: Backend>(
         "tools/call" => {
             let args = &params["arguments"];
             match params["name"].as_str().unwrap_or_default() {
-                "speak" => call_speak(backend, session, agent, args).await,
-                "unsay" => call_unsay(backend, session, agent, args).await,
-                "voice_status" => call_status(backend, session, agent).await,
+                "speak" => call_speak(backend, session, state, args).await,
+                "unsay" => call_unsay(backend, session, &state.agent, args).await,
+                "voice_status" => call_status(backend, session, &state.agent).await,
                 _ => return Some(failure(id, -32602, "unknown tool")),
             }
         }
@@ -255,7 +293,7 @@ fn tool_text(text: &str, is_error: bool) -> Value {
 async fn call_speak<B: Backend>(
     backend: &B,
     session: &Session,
-    agent: &str,
+    state: &mut State,
     args: &Value,
 ) -> Value {
     let Some(text) = args["text"].as_str().filter(|t| !t.trim().is_empty()) else {
@@ -288,14 +326,38 @@ async fn call_speak<B: Backend>(
     } else {
         replaces
     };
-    let mut body = caller(session, agent);
+    let mut body = caller(session, &state.agent);
     body["text"] = json!(text);
     body["style"] = json!(args["style"].as_str());
     body["kind"] = json!(kind);
     body["replaces"] = replaces;
     match backend.post("/api/say", body).await {
-        Ok(said) => tool_text(&describe(&said), false),
-        Err(e) => tool_text(&format!("Not spoken: {e}"), true),
+        Ok(said) => {
+            let mut out = describe(&said);
+            // The skill told the agent what its voice reads when the session started; if the
+            // user has switched voice since, tags it learned could now be read out.
+            let voice = backend.voice().await;
+            if state.voice.as_ref().is_some_and(|v| *v != voice) {
+                out.push_str("\n\nYour voice changed since this session started. From now on: ");
+                out.push_str(&voice);
+            }
+            state.voice = Some(voice);
+            tool_text(&out, false)
+        }
+        Err(r) => tool_text(&refused(&r), true),
+    }
+}
+
+/// A speak that yap refused, with what the agent should do about it.
+fn refused(r: &Refusal) -> String {
+    if r.user_must_fix {
+        format!(
+            "Not spoken: {} Only the user can fix this. Don't call speak again \
+             in this session unless they say it's fixed; if it matters, mention it once in text.",
+            r.message
+        )
+    } else {
+        format!("Not spoken: {}", r.message)
     }
 }
 
@@ -316,14 +378,14 @@ async fn call_unsay<B: Backend>(
     }
     match backend.post("/api/unsay", body).await {
         Ok(v) => tool_text(&describe_unsaid(&v), false),
-        Err(e) => tool_text(&format!("Couldn't take it back: {e}"), true),
+        Err(r) => tool_text(&format!("Couldn't take it back: {}", r.message), true),
     }
 }
 
 async fn call_status<B: Backend>(backend: &B, session: &Session, agent: &str) -> Value {
     match backend.post("/api/session", caller(session, agent)).await {
         Ok(v) => tool_text(&describe_outlook(&v), false),
-        Err(e) => tool_text(&format!("Couldn't reach yap: {e}"), true),
+        Err(r) => tool_text(&format!("Couldn't reach yap: {}", r.message), true),
     }
 }
 
@@ -509,17 +571,31 @@ mod tests {
         /// Every (path, body) posted.
         posted: Arc<Mutex<Vec<(String, Value)>>>,
         answer: Option<Value>,
+        /// The voice section, one per ask; the last one repeats.
+        voices: Vec<&'static str>,
+        voice_asks: Arc<Mutex<usize>>,
     }
 
     impl Backend for Fake {
         async fn skill(&self) -> String {
             "# You have a voice now".into()
         }
-        async fn post(&self, path: &str, body: Value) -> Result<Value, String> {
+        async fn voice(&self) -> String {
+            let mut n = self.voice_asks.lock().unwrap();
+            let v = self
+                .voices
+                .get((*n).min(self.voices.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or("Your voice reads plain text only.");
+            *n += 1;
+            v.to_string()
+        }
+        async fn post(&self, path: &str, body: Value) -> Result<Value, Refusal> {
             self.posted.lock().unwrap().push((path.to_string(), body));
-            self.answer
-                .clone()
-                .ok_or_else(|| "No ElevenLabs key yet. Add one in yap settings.".to_string())
+            self.answer.clone().ok_or_else(|| Refusal {
+                message: "No ElevenLabs key yet. Add one in yap settings.".into(),
+                user_must_fix: true,
+            })
         }
         async fn warm(&self) {}
     }
@@ -690,12 +766,57 @@ mod tests {
         )
         .await;
         assert_eq!(replies[1]["result"]["isError"], true);
-        assert_eq!(
-            replies[1]["result"]["content"][0]["text"],
-            "Not spoken: No ElevenLabs key yet. Add one in yap settings."
+        let text = replies[1]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("Not spoken: No ElevenLabs key yet. Add one in yap settings."),
+            "{text}"
         );
+        // Only the user can fix a missing key, so the agent is told to stop trying.
+        assert!(text.contains("Don't call speak again"), "{text}");
         assert_eq!(replies[2]["result"]["isError"], true);
         assert_eq!(replies[3]["result"]["isError"], true);
+    }
+
+    #[test]
+    fn other_refusals_dont_tell_the_agent_to_give_up() {
+        let text = refused(&Refusal::from(
+            "Couldn't reach OpenRouter: timed out".to_string(),
+        ));
+        assert_eq!(text, "Not spoken: Couldn't reach OpenRouter: timed out");
+    }
+
+    #[tokio::test]
+    async fn a_voice_change_mid_session_is_told_once() {
+        let fake = Fake {
+            answer: Some(json!({"status":"queued","id":7,"ahead":0})),
+            voices: vec!["Tags in brackets.", "Tags in brackets.", "Plain text only."],
+            ..Fake::default()
+        };
+        let replies = talk(
+            fake,
+            &[
+                init(),
+                call("speak", json!({"text":"one"})),
+                call("speak", json!({"text":"two"})),
+                call("speak", json!({"text":"three"})),
+            ],
+        )
+        .await;
+        let text = |i: usize| {
+            replies[i]["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert!(!text(1).contains("voice changed"), "{}", text(1));
+        assert!(
+            text(2).ends_with(
+                "Your voice changed since this session started. From now on: Plain text only."
+            ),
+            "{}",
+            text(2)
+        );
+        assert!(!text(3).contains("voice changed"), "{}", text(3));
     }
 
     #[test]

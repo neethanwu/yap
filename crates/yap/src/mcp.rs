@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use yap_core::paths::Paths;
 use yap_core::settings::Settings;
-use yap_mcp::{Backend, Session};
+use yap_mcp::{Backend, Refusal, Session};
 
 use crate::daemon::{CliResult, Client};
 
@@ -19,10 +19,21 @@ impl Backend for Local {
         yap_core::skill::skill(&settings)
     }
 
-    async fn post(&self, path: &str, body: Value) -> Result<Value, String> {
+    async fn voice(&self) -> String {
+        let settings = Settings::load(&self.paths.settings()).unwrap_or_default();
+        yap_core::skill::voice(&settings)
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Result<Value, Refusal> {
         let client = Client::new(&self.paths);
         client.ensure(&self.paths).await?;
-        client.post(path, &body).await
+        client.ask(path, &body).await.map_err(|answer| Refusal {
+            message: answer["error"]
+                .as_str()
+                .unwrap_or("request failed")
+                .to_string(),
+            user_must_fix: answer["fix"] == "settings",
+        })
     }
 
     async fn warm(&self) {

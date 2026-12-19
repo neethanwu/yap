@@ -170,6 +170,24 @@ impl Client {
             .map_err(|e| e.to_string())?;
         read(res).await
     }
+
+    /// Like `post`, but a refusal keeps the server's whole answer (`error`, and `fix`
+    /// when only the user can fix it) for callers that act on more than the message.
+    pub async fn ask(&self, path: &str, body: &Value) -> Result<Value, Value> {
+        let res = self
+            .http
+            .post(format!("{}{path}", self.base))
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| serde_json::json!({ "error": e.to_string() }))?;
+        let ok = res.status().is_success();
+        let answer: Value = res
+            .json()
+            .await
+            .map_err(|e| serde_json::json!({ "error": e.to_string() }))?;
+        if ok { Ok(answer) } else { Err(answer) }
+    }
 }
 
 /// Whether version `a` is older than `b` (dotted numbers; anything unreadable counts as 0).

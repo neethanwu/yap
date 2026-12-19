@@ -76,8 +76,10 @@ enum Command {
     Use {
         /// elevenlabs, fish or openrouter.
         provider: String,
+        /// A model id, like "eleven_v4_turbo", "s3-pro" or "fish-audio/s2-pro". Keeps the current one when left out.
         #[arg(long)]
         model: Option<String>,
+        /// A voice id from `yap voices <service>`. Keeps the current one when left out.
         #[arg(long)]
         voice: Option<String>,
     },
@@ -110,9 +112,15 @@ enum Command {
 #[derive(Subcommand)]
 enum KeyAction {
     /// Check a key with the service and save it. Reads the key from a prompt or stdin.
-    Set { provider: String },
+    Set {
+        /// elevenlabs, fish or openrouter.
+        provider: String,
+    },
     /// Remove a saved key.
-    Remove { provider: String },
+    Remove {
+        /// elevenlabs, fish or openrouter.
+        provider: String,
+    },
 }
 
 fn main() -> ExitCode {
