@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build one universal (arm64 + x86_64) macOS binary at target/universal/yap.
-# Also wraps it in target/universal/yap.app. Notarization comes in M5.
+# Also wraps it in target/universal/yap.app. scripts/release.sh notarizes it.
 set -eu
 cd "$(dirname "$0")/.."
 

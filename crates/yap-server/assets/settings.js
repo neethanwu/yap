@@ -1520,11 +1520,29 @@ async function useVoice(v) {
 
 // ---- Header ----------------------------------------------------------------------------
 
-// Releases and silent updates come with the installer; until then, say so plainly.
+// Updates install themselves; the button looks now and says how it went.
+let updateAsked = 0;
+function renderUpdate() {
+  const u = state?.update;
+  const asked = Date.now() - updateAsked < 6000;
+  let text = "Check for updates";
+  switch (u?.status) {
+    case "downloading": case "ready": text = `Updating to ${u.version}…`; break;
+    case "installing": text = "Restarting…"; break;
+    case "available": text = `${u.version} is out`; break;
+    case "checking": if (asked) text = "Checking…"; break;
+    case "up_to_date": if (asked) text = "Up to date"; break;
+    case "failed": if (asked) text = "Couldn't check"; break;
+  }
+  $("update-label").textContent = text;
+  $("update").classList.toggle("checking", u?.status === "checking" && asked);
+}
 $("update").addEventListener("click", () => {
-  const label = $("update-label");
-  label.textContent = "Updates arrive on their own";
-  setTimeout(() => (label.textContent = "Check for updates"), 2400);
+  updateAsked = Date.now();
+  if (state) state.update = { status: "checking" };
+  renderUpdate();
+  api("POST", "/api/update", {}).catch((e) => toast(e.message));
+  setTimeout(renderUpdate, 6100);
 });
 
 // Copy, then a tick where the copy icon was, for a moment. Both icons share one cell.
@@ -1568,6 +1586,7 @@ function renderSound() {
 function renderAll() {
   if (!state) return;
   renderSound();
+  renderUpdate();
   renderVoice();
   renderOften();
   renderLower();

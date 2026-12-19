@@ -7,11 +7,13 @@ pub mod chunk;
 pub mod duck;
 pub mod error;
 pub mod keys;
+pub mod migrate;
 pub mod paths;
 pub mod providers;
 pub mod settings;
 pub mod skill;
 pub mod speaker;
+pub mod update;
 
 pub use error::{Error, Result};
 

@@ -1,68 +1,118 @@
 #!/bin/sh
-# yap installer:  curl -fsSL https://raw.githubusercontent.com/neethanwu/yap/main/install.sh | sh
+# yap installer for macOS:
+#
+#   curl -fsSL https://releases.neethanwu.com/yap/install.sh | sh
+#
+# Downloads the latest yap.app, checks it (checksum, Apple notarization, Hallidai's
+# team ID), puts it in Applications, puts the `yap` command on your PATH, connects
+# your agents the first time, and opens yap.
+#
+# Run it again any time to reinstall or update; your keys, settings and agents stay.
 set -eu
 
-REPO="${YAP_REPO:-neethanwu/yap}"
-INSTALL_DIR="${YAP_INSTALL_DIR:-$HOME/.yap/bin}"
-VERSION="${YAP_VERSION:-latest}"
+releases=${YAP_RELEASES:-https://releases.neethanwu.com/yap}
+team=AV25N53237
+min_macos=14.4
+# For testing the installer without touching the real install:
+apps=${YAP_APPS_DIR:-}
+bin_dir=${YAP_BIN_DIR:-}
+open_app=${YAP_INSTALL_OPEN:-1}
 
 bold() { printf '\033[1m%s\033[0m\n' "$1"; }
-err() { printf '\033[31merror:\033[0m %s\n' "$1" >&2; exit 1; }
+say() { printf '  %s\n' "$1"; }
+fail() { printf '\033[31mCould not install yap:\033[0m %s\n' "$1" >&2; exit 1; }
 
-os=$(uname -s | tr '[:upper:]' '[:lower:]')
-arch=$(uname -m)
-case "$os" in
-  darwin|linux) ;;
-  msys*|mingw*|cygwin*) err "On Windows, run in PowerShell:  irm https://raw.githubusercontent.com/$REPO/main/install.ps1 | iex" ;;
-  *) err "unsupported OS: $os" ;;
-esac
-case "$arch" in
-  x86_64|amd64) arch=x64 ;;
-  arm64|aarch64) arch=arm64 ;;
-  *) err "unsupported CPU: $arch" ;;
-esac
-# Apple Silicon running a Rosetta shell still wants the native build.
-if [ "$os" = darwin ] && [ "$arch" = x64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then arch=arm64; fi
+[ "$(uname -s)" = Darwin ] || fail "yap runs on macOS only."
+macos=$(sw_vers -productVersion)
+lowest=$(printf '%s\n%s\n' "$min_macos" "$macos" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)
+[ "$lowest" = "$min_macos" ] || fail "yap needs macOS $min_macos or later; this Mac has $macos."
 
-asset="yap-$os-$arch"
-if [ "$VERSION" = latest ]; then
-  url="https://github.com/$REPO/releases/latest/download/$asset"
-else
-  url="https://github.com/$REPO/releases/download/$VERSION/$asset"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+bold "Installing yap"
+
+# 1. What's the latest release?
+curl -fsSL "$releases/latest.json" -o "$tmp/latest.json" ||
+  fail "couldn't reach $releases. Check your connection and try again."
+field() { plutil -extract "$1" raw -o - "$tmp/latest.json" 2>/dev/null; }
+version=$(field version) || fail "the release information is unreadable."
+url=$(field url) || fail "the release information has no download."
+sha=$(field sha256) || fail "the release information has no checksum."
+say "Downloading yap ${version}…"
+
+# 2. Download it and check it's exactly what was published, signed by us, notarized.
+curl -fL --progress-bar "$url" -o "$tmp/yap.zip" || fail "the download didn't finish."
+got=$(shasum -a 256 "$tmp/yap.zip" | cut -d' ' -f1)
+[ "$got" = "$sha" ] || fail "the download doesn't match the published checksum."
+ditto -x -k "$tmp/yap.zip" "$tmp/unpacked" || fail "the download is damaged."
+new="$tmp/unpacked/yap.app"
+[ -d "$new" ] || fail "the download has no yap.app in it."
+codesign --verify --deep --strict "$new" 2>/dev/null || fail "yap.app's signature doesn't check out."
+codesign -dv "$new" 2>&1 | grep -qx "TeamIdentifier=$team" || fail "yap.app isn't signed by yap's developer."
+spctl --assess --type execute "$new" 2>/dev/null || fail "macOS doesn't accept yap.app (not notarized)."
+
+# 3. Put it in Applications: the shared one when we may write there, else the user's own.
+if [ -z "$apps" ]; then
+  if [ -w /Applications ]; then apps=/Applications; else apps="$HOME/Applications"; fi
 fi
-url="${YAP_BINARY_URL:-$url}"
+mkdir -p "$apps"
+dest="$apps/yap.app"
+first_time=1
+{ [ -d "$dest" ] || [ -f "${YAP_HOME:-$HOME/.yap}/settings.toml" ]; } && first_time=0
 
-bold "Installing yap ($os/$arch)…"
-mkdir -p "$INSTALL_DIR"
-tmp="$INSTALL_DIR/.yap.download"
-curl -fL# "$url" -o "$tmp" || err "download failed: $url"
-chmod +x "$tmp"
-# Stop a running daemon so the new binary takes over.
-curl -fs -X POST -H 'content-type: application/json' -d '{}' "http://127.0.0.1:${YAP_PORT:-7927}/api/stop" >/dev/null 2>&1 || true
-pkill -f "$INSTALL_DIR/yap serve" >/dev/null 2>&1 || true
-mv "$tmp" "$INSTALL_DIR/yap"
-[ "$os" = darwin ] && xattr -d com.apple.quarantine "$INSTALL_DIR/yap" 2>/dev/null || true
+# Stage next to the old copy, then swap, so a failure never leaves yap half-replaced.
+# A running yap keeps going until the new one starts and takes over.
+rm -rf "$apps/.yap.app.new" "$apps/.yap.app.old"
+ditto "$new" "$apps/.yap.app.new"
+[ -d "$dest" ] && mv "$dest" "$apps/.yap.app.old"
+mv "$apps/.yap.app.new" "$dest"
+rm -rf "$apps/.yap.app.old"
+say "Installed in $apps"
+exe="$dest/Contents/MacOS/yap"
 
-# Put yap on PATH for future shells.
+# 4. The `yap` command: /usr/local/bin is always on PATH; otherwise ~/.local/bin.
+if [ -z "$bin_dir" ]; then
+  if [ -w /usr/local/bin ]; then bin_dir=/usr/local/bin; else bin_dir="$HOME/.local/bin"; fi
+fi
+mkdir -p "$bin_dir"
+ln -sf "$exe" "$bin_dir/yap"
 case ":$PATH:" in
-  *":$INSTALL_DIR:"*) ;;
+  *":$bin_dir:"*) ;;
   *)
-    line="export PATH=\"$INSTALL_DIR:\$PATH\""
-    for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
-      if [ -f "$rc" ] && ! grep -qs "$INSTALL_DIR" "$rc"; then printf '\n# yap\n%s\n' "$line" >> "$rc"; fi
-    done
-    if command -v fish >/dev/null 2>&1; then
-      mkdir -p "$HOME/.config/fish/conf.d"
-      echo "fish_add_path $INSTALL_DIR" > "$HOME/.config/fish/conf.d/yap.fish"
+    rc="$HOME/.zshrc"
+    case "${SHELL:-}" in */bash) rc="$HOME/.bash_profile" ;; esac
+    if ! grep -qs "$bin_dir" "$rc"; then
+      printf '\n# yap\nexport PATH="%s:$PATH"\n' "$bin_dir" >> "$rc"
+      say "Added $bin_dir to your PATH in $rc (new terminals pick it up)"
     fi
     ;;
 esac
 
-bold "Connecting yap to your agents…"
-"$INSTALL_DIR/yap" setup
+# The early prototype lived in ~/.yap/bin. Point that at the app too, so agents set up
+# back then keep a voice, and stop its old background server.
+old="$HOME/.yap/bin/yap"
+if [ -f "$old" ] && [ ! -L "$old" ]; then
+  pkill -f "$old serve" 2>/dev/null || true
+  ln -sf "$exe" "$old"
+fi
+
+# 5. The first time, connect every agent on this Mac. Later runs leave that alone:
+# agents turned off in settings stay off.
+if [ "$first_time" = 1 ]; then
+  bold "Connecting your agents"
+  "$exe" connect all 2>&1 | sed 's/^/  /'
+fi
+
+if [ "$open_app" = 1 ]; then
+  open "$dest"
+fi
 
 echo
-bold "Done. yap is ready to talk."
-echo "  Settings:   yap            (opens in your browser)"
-echo "  Try it:     yap say \"hello\""
-echo "  Restart your agent (Claude Code, Codex, Cursor…) so it picks up its new voice."
+bold "yap $version is ready."
+if [ "$first_time" = 1 ]; then
+  say "Look for yap in the menu bar: add a speech service key and pick a voice."
+  say "Agent sessions that are already open need a restart to get their voice."
+else
+  say "Your keys, settings and agents are as you left them."
+fi

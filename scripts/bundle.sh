@@ -5,6 +5,8 @@
 # YAP_SIGN=0 skips signing; YAP_SIGN_IDENTITY overrides the identity.
 set -eu
 cd "$(dirname "$0")/.."
+# Day-to-day builds skip the timestamp server; release builds need it for notarization.
+if [ "${YAP_RELEASE:-0}" = 1 ]; then timestamp=--timestamp; else timestamp=--timestamp=none; fi
 
 bin=${1:-target/release/yap}
 out=${2:-target/release}
@@ -53,7 +55,7 @@ PLIST
 
 if [ "${YAP_SIGN:-1}" != 0 ]; then
   identity=${YAP_SIGN_IDENTITY:-"Developer ID Application: Hallidai Inc. (AV25N53237)"}
-  codesign --force --options runtime --timestamp=none --sign "$identity" "$app"
+  codesign --force --options runtime $timestamp --sign "$identity" "$app"
   codesign --verify --strict "$app"
 fi
 echo "Built $app ($version)"

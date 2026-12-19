@@ -146,6 +146,7 @@ fn main() -> ExitCode {
 /// The menu bar app: the server on a Tokio runtime, AppKit on this (the main) thread.
 fn run_app(paths: Paths) -> ExitCode {
     log_to_file(&paths);
+    move_over_from_prototype(&paths);
     let runtime = tokio::runtime::Runtime::new().expect("a Tokio runtime");
     let (shell, mut shows) = tokio::sync::mpsc::unbounded_channel::<yap_server::Show>();
     let (to_menu, menu_shows) = tokio::sync::mpsc::unbounded_channel::<yap_mac::Show>();
@@ -157,22 +158,34 @@ fn run_app(paths: Paths) -> ExitCode {
             });
         }
     });
-    let server_paths = paths.clone();
-    runtime.spawn(async move {
-        // The newest yap to start wins: a server already running (the CLI's, or an older
-        // app's) steps aside.
-        Client::new(&server_paths).shut_down().await;
-        if let Err(e) = daemon::serve(&server_paths, Some(shell)).await {
-            tracing::error!("{e}");
-        }
-        // Asked to shut down, or couldn't start: the menu goes with the server.
-        yap_mac::quit();
-    });
     let installed = daemon::app_bundle().is_some_and(|b| {
         let home_apps =
             std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("Applications"));
         b.parent() == Some(std::path::Path::new("/Applications"))
             || home_apps.is_some_and(|h| b.parent() == Some(h.as_path()))
+    });
+    // An installed app keeps itself up to date. YAP_UPDATES=1 turns that on anywhere
+    // (with YAP_RELEASES pointing at a test feed), and restarts the binary directly so
+    // a test keeps its own home and port.
+    let forced = std::env::var("YAP_UPDATES").is_ok_and(|v| v == "1");
+    let updates = daemon::app_bundle()
+        .filter(|_| installed || forced)
+        .map(|bundle| yap_server::Updates {
+            bundle,
+            releases: std::env::var("YAP_RELEASES")
+                .unwrap_or_else(|_| yap_core::update::RELEASES.to_string()),
+            direct: forced,
+        });
+    let server_paths = paths.clone();
+    runtime.spawn(async move {
+        // The newest yap to start wins: a server already running (the CLI's, or an older
+        // app's) steps aside.
+        Client::new(&server_paths).shut_down().await;
+        if let Err(e) = daemon::serve(&server_paths, Some(shell), updates).await {
+            tracing::error!("{e}");
+        }
+        // Asked to shut down, or couldn't start: the menu goes with the server.
+        yap_mac::quit();
     });
     yap_mac::run(
         yap_mac::Options {
@@ -183,6 +196,31 @@ fn run_app(paths: Paths) -> ExitCode {
         menu_shows,
     );
     ExitCode::SUCCESS
+}
+
+/// Move keys, settings and agents over from the TypeScript prototype, once, if it was
+/// used here. Never stops yap from starting.
+fn move_over_from_prototype(paths: &Paths) {
+    if !paths.home.join("config.json").exists() {
+        return;
+    }
+    let keys = yap_core::keys::open(paths);
+    let env = agents::Env::detect(paths);
+    match yap_core::migrate::from_prototype(paths, keys.as_ref(), &env) {
+        Ok(Some(moved)) => {
+            let keys: Vec<&str> = moved.keys.iter().map(|p| p.name()).collect();
+            tracing::info!(
+                "moved over from the prototype: keys {keys:?}, settings {}, agents {:?}",
+                moved.settings,
+                moved.agents
+            );
+            for (agent, why) in moved.agent_problems {
+                tracing::warn!("couldn't set up {agent} again: {why}");
+            }
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!("couldn't move over from the prototype: {e}"),
+    }
 }
 
 /// The app has no terminal: it logs to `~/.yap/yap.log`, keeping one old log.
@@ -221,8 +259,12 @@ fn init_logging(serving: bool) {
 }
 
 async fn run(command: Command, paths: Paths) -> CliResult {
+    // Before agents are set up, so the prototype's entries are cleared first.
+    if matches!(command, Command::Setup | Command::Connect { .. }) {
+        move_over_from_prototype(&paths);
+    }
     match command {
-        Command::Serve => daemon::serve(&paths, None).await,
+        Command::Serve => daemon::serve(&paths, None, None).await,
         Command::App => unreachable!("runs on the main thread"),
         Command::Say {
             text,

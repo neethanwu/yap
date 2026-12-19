@@ -41,7 +41,7 @@ const ui = {
   speaking: null, project: null, waiting: 0,
   failed: null,
   voices: [], models: [], listsFor: null,
-  updates: null,
+  asked: 0,
 };
 
 function tell(message) {
@@ -91,6 +91,20 @@ function mark(speaking) {
     <path class="ball" d="${BALL}"/><path class="arc1" d="${ARC1}"/><path class="arc2" d="${ARC2}"/></svg>`;
 }
 
+// One line on where an update stands. Work in progress always shows; the outcome of a
+// check only right after someone asked.
+function updateText(u, asked) {
+  switch (u?.status) {
+    case "downloading": case "ready": return `Updating to ${u.version}…`;
+    case "installing": return "Restarting…";
+    case "available": return `${u.version} is out`;
+    case "checking": return asked ? "Checking…" : "";
+    case "up_to_date": return asked ? "Up to date" : "";
+    case "failed": return asked ? "Couldn't check" : "";
+    default: return "";
+  }
+}
+
 function status() {
   if (ui.speaking) {
     const more = ui.waiting ? ` · ${ui.waiting} more waiting` : "";
@@ -128,10 +142,11 @@ function row(icon, label, detail, to) {
 function main() {
   const often = OFTEN.find(([id]) => id === s?.how_often)?.[1] || "Balanced";
   const allSet = setUp() && !s?.all_set_shown && !ui.speaking
-    ? `<section class="note"><span><b>You're all set</b><small>Your agents will speak up when something is worth hearing.</small></span>
+    ? `<section class="note"><span><b>You're all set</b><small>New agent sessions will speak. Restart open ones to hear them.</small></span>
         <button class="x" data-do="all-set" aria-label="Dismiss">${CLOSE}</button></section>`
     : "";
-  const updates = ui.updates ? `<span class="aside">${esc(ui.updates)}</span>` : "";
+  const said = updateText(s?.update, ui.asked);
+  const updates = said ? `<span class="aside">${esc(said)}</span>` : "";
   return `${allSet}${status()}
     <nav class="rows">
       ${row("service", "Speech service", name(provider()), "service")}
@@ -267,9 +282,12 @@ const ACTIONS = {
   "add-key": (el) => tell({ settings: `key-${el.dataset.id}` }),
   quit: () => tell({ quit: true }),
   updates: () => {
-    ui.updates = `Up to date · ${s.version || ""}`;
+    ui.asked = Date.now();
+    s.update = { status: "checking" };
     render();
-    setTimeout(() => { ui.updates = null; render(); }, 4000);
+    api("POST", "/api/update", {});
+    // The answer arrives with the state; an "up to date" fades back to the version.
+    setTimeout(() => { if (Date.now() - ui.asked >= 6000) { ui.asked = 0; render(); } }, 6000);
   },
   // Choices stay in the panel: the tick moves, nothing closes.
   provider: (el) => { s.provider = el.dataset.id; render(); api("POST", "/api/settings", { provider: el.dataset.id }); },
@@ -325,7 +343,7 @@ function step(by) {
 // The app calls this each time the panel opens.
 window.yapShown = () => {
   ui.view = "main";
-  ui.updates = null;
+  ui.asked = 0;
   for (const v of root.querySelectorAll(".view.leaving")) v.remove();
   window.fluid?.clear();
   render();

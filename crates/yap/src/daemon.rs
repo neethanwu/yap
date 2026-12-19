@@ -26,6 +26,7 @@ pub type CliResult<T = ()> = Result<T, String>;
 pub async fn serve(
     paths: &Paths,
     shell: Option<tokio::sync::mpsc::UnboundedSender<yap_server::Show>>,
+    updates: Option<yap_server::Updates>,
 ) -> CliResult {
     std::fs::create_dir_all(&paths.home).map_err(|e| e.to_string())?;
     // Remember keys once read: the keychain is asked once, not once per line.
@@ -58,6 +59,7 @@ pub async fn serve(
         services,
         paths: paths.clone(),
         shell,
+        updates,
     };
     yap_server::serve(ctx, shutdown)
         .await

@@ -26,6 +26,7 @@ use yap_core::paths::{HOST, Paths};
 use yap_core::providers::{Browse, Services, Sort, UseCase, Voice};
 use yap_core::settings::{Patch, ProviderId, Settings, VoiceChoice};
 use yap_core::speaker::{Kind, Line, Replaces, Said, Speaker, TryVoice, Who};
+use yap_core::update;
 use yap_core::{Error, VERSION};
 
 mod pages;
@@ -38,6 +39,19 @@ pub struct Context {
     pub paths: Paths,
     /// The menu bar app, when yap runs as one: it shows settings in its own window.
     pub shell: Option<tokio::sync::mpsc::UnboundedSender<Show>>,
+    /// Set when this yap is an installed app that keeps itself up to date.
+    pub updates: Option<Updates>,
+}
+
+/// How an installed yap.app updates itself.
+#[derive(Debug, Clone)]
+pub struct Updates {
+    /// The installed yap.app.
+    pub bundle: std::path::PathBuf,
+    /// Where `latest.json` lives.
+    pub releases: String,
+    /// Restart the binary directly rather than through Launch Services (tests).
+    pub direct: bool,
 }
 
 /// A window the menu bar app should bring up.
@@ -72,6 +86,9 @@ struct Inner {
     shutdown: CancellationToken,
     /// Lowers other apps' sound while yap speaks, when the user wants that.
     ducker: yap_core::duck::Ducker,
+    update: Mutex<update::Status>,
+    /// Someone pressed "Check for updates".
+    check_now: tokio::sync::Notify,
 }
 
 #[derive(Clone)]
@@ -97,7 +114,10 @@ pub fn router(ctx: Context, shutdown: CancellationToken) -> Router {
         changed: broadcast::channel(16).0,
         shutdown,
         ducker,
+        update: Mutex::default(),
+        check_now: tokio::sync::Notify::new(),
     }));
+    keep_up_to_date(app.clone());
     Router::new()
         .route("/api/health", get(health))
         .route("/api/state", get(state))
@@ -119,6 +139,7 @@ pub fn router(ctx: Context, shutdown: CancellationToken) -> Router {
         .route("/api/warm", post(warm))
         .route("/api/keys-changed", post(keys_changed))
         .route("/api/shutdown", post(shut_down))
+        .route("/api/update", post(check_for_update))
         .route("/api/show", post(show))
         .route("/api/events", get(events))
         .route("/SKILL.md", get(skill_file))
@@ -301,6 +322,7 @@ impl Inner {
             "services": services,
             "agents": agents::list(&self.agent_env()),
             "settings_error": settings_error,
+            "update": self.update.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         })
     }
 
@@ -870,6 +892,158 @@ async fn show(State(app): State<App>, Json(what): Json<Show>) -> Response {
     }
 }
 
+// ---- Updates ----------------------------------------------------------------------------
+
+impl Inner {
+    fn set_update(&self, status: update::Status) {
+        *self.update.lock().unwrap_or_else(|e| e.into_inner()) = status;
+        self.notify();
+    }
+
+    fn quiet(&self) -> bool {
+        let s = self.ctx.speaker.state();
+        s.speaking.is_none() && s.waiting == 0
+    }
+}
+
+/// Look for a new version at launch, every six hours, and when asked. An
+/// installed app downloads it, checks it, and installs it once nothing is being said.
+/// Any other yap (a development build) only says whether there is one.
+fn keep_up_to_date(app: App) {
+    tokio::spawn(async move {
+        let client = reqwest::Client::new();
+        let macos = update::macos_version();
+        let releases = app
+            .ctx
+            .updates
+            .as_ref()
+            .map_or_else(|| update::RELEASES.to_string(), |u| u.releases.clone());
+        let mut asked = false;
+        loop {
+            if app.ctx.updates.is_some() || asked {
+                if asked {
+                    app.set_update(update::Status::Checking);
+                }
+                match update::check(&client, &releases, VERSION, &macos).await {
+                    Ok(None) => app.set_update(update::Status::UpToDate {
+                        checked_at: now_secs(),
+                    }),
+                    Ok(Some(release)) => match &app.ctx.updates {
+                        Some(updates) => {
+                            if install_update(&app, &client, updates, &release).await {
+                                return;
+                            }
+                        }
+                        None => app.set_update(update::Status::Available {
+                            version: release.version,
+                        }),
+                    },
+                    Err(e) => {
+                        tracing::info!("update check: {e}");
+                        // Quietly try again later; say so only when someone asked.
+                        app.set_update(if asked {
+                            update::Status::Failed {
+                                reason: e.to_string(),
+                            }
+                        } else {
+                            update::Status::Idle
+                        });
+                    }
+                }
+            }
+            // A look that couldn't reach the site (offline at login, say) is tried
+            // again sooner than the regular six hours.
+            let missed = matches!(
+                *app.update.lock().unwrap_or_else(|e| e.into_inner()),
+                update::Status::Idle | update::Status::Failed { .. }
+            );
+            let wait = if app.ctx.updates.is_some() && missed {
+                std::time::Duration::from_secs(30 * 60)
+            } else {
+                update::EVERY
+            };
+            tokio::select! {
+                () = app.check_now.notified() => asked = true,
+                () = tokio::time::sleep(wait) => asked = false,
+                () = app.shutdown.cancelled() => return,
+            }
+        }
+    });
+}
+
+/// Download, check, wait for quiet, hand over and quit. False when it didn't happen.
+async fn install_update(
+    app: &App,
+    client: &reqwest::Client,
+    updates: &Updates,
+    release: &update::Release,
+) -> bool {
+    let version = release.version.clone();
+    app.set_update(update::Status::Downloading {
+        version: version.clone(),
+    });
+    let staged = match update::download(client, release, &updates.bundle).await {
+        Ok(staged) => staged,
+        Err(e) => {
+            tracing::warn!("update to {version}: {e}");
+            app.set_update(update::Status::Failed {
+                reason: e.to_string(),
+            });
+            return false;
+        }
+    };
+    app.set_update(update::Status::Ready {
+        version: version.clone(),
+    });
+    // Never cut a line off: wait until nothing has been said for a moment.
+    loop {
+        if app.quiet() {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            if app.quiet() {
+                break;
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+            () = app.shutdown.cancelled() => return true,
+        }
+    }
+    app.set_update(update::Status::Installing {
+        version: version.clone(),
+    });
+    match update::install(
+        &updates.bundle,
+        &staged,
+        &version,
+        app.ctx.paths.port,
+        updates.direct,
+    ) {
+        Ok(()) => {
+            tracing::info!("updating to {version}");
+            app.shutdown.cancel();
+            true
+        }
+        Err(e) => {
+            tracing::warn!("update to {version}: {e}");
+            app.set_update(update::Status::Failed {
+                reason: e.to_string(),
+            });
+            false
+        }
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+async fn check_for_update(State(app): State<App>) -> Json<serde_json::Value> {
+    app.check_now.notify_one();
+    Json(json!({ "ok": true }))
+}
+
 async fn shut_down(State(app): State<App>) -> Json<serde_json::Value> {
     app.ctx.speaker.stop();
     app.shutdown.cancel();
@@ -966,6 +1140,7 @@ mod tests {
             services,
             paths,
             shell: None,
+            updates: None,
         };
         router(ctx, CancellationToken::new())
     }
