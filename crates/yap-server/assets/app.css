@@ -217,7 +217,7 @@ input:focus-visible, textarea:focus-visible, pre:focus-visible, .menu .menu-item
 }
 .sound-off[hidden] { display: none; }
 .sound-off .live-mark { opacity: 0.55; flex: none; }
-.sound-off .words { flex: 1; display: flex; align-items: baseline; gap: 10px; }
+.sound-off .words { flex: 1; display: flex; align-items: baseline; gap: 10px; font-size: var(--text-body); line-height: var(--leading-body); }
 .sound-off b { font-size: var(--text-body); font-weight: var(--font-weight-semibold); }
 .sound-off .words span { color: #ffffffb3; }
 
