@@ -44,6 +44,11 @@ impl Paths {
         self.home.join("settings.toml")
     }
 
+    /// Made once agents connected by an older version have their line (see `agents`).
+    pub fn lines_added(&self) -> PathBuf {
+        self.home.join("lines-added")
+    }
+
     pub fn cache(&self) -> PathBuf {
         self.home.join("cache")
     }

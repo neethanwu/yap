@@ -230,7 +230,8 @@ impl Settings {
             choice.voice_name = n.trim().into();
         }
         Ok(Changed {
-            skill: before.provider != self.provider
+            skill: before.sound != self.sound
+                || before.provider != self.provider
                 || before.how_often != self.how_often
                 || before.choice(self.provider).model != self.choice(self.provider).model,
             provider: before.provider != self.provider,

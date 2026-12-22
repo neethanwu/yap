@@ -70,7 +70,7 @@
         <div class="tabs" role="tablist">
           <button class="tab on" type="button" role="tab" data-tab="claude">Claude Code</button>
           <button class="tab" type="button" role="tab" data-tab="codex">Codex</button>
-          <button class="tab" type="button" role="tab" data-tab="cursor">Cursor</button>
+          <button class="tab" type="button" role="tab" data-tab="cursor">Grok Build</button>
           <button class="tab" type="button" role="tab" data-tab="others">Others</button>
         </div>
 
@@ -119,7 +119,7 @@ approval_mode = "approve"</pre>
         <div class="ways" data-panel="cursor" hidden>
           <div class="way">
             <div class="head">When it asks</div>
-            <p class="small">If Cursor asks before yap speaks, add the tool to its allowlist. It asks once for each of the three tools at most.</p>
+            <p class="small">If the Grok Build app (formerly Cursor) asks before yap speaks, add the tool to its allowlist. It asks once for each of the three tools at most.</p>
           </div>
           <div class="way">
             <div class="head">Or allow it ahead of time <button type="button" data-copy>Copy</button></div>
@@ -131,7 +131,7 @@ approval_mode = "approve"</pre>
     "yap:voice_status"
   ]
 }</pre>
-            <p class="small foot-note">Applies to the editor and the CLI.</p>
+            <p class="small foot-note">Applies to the app. The Grok Build CLI keeps its own list: see Others.</p>
           </div>
         </div>
 
@@ -139,7 +139,6 @@ approval_mode = "approve"</pre>
           <div class="way">
             <div class="head">Allowed for you</div>
             <div class="prompt">
-              <span class="q">Gemini CLI</span><span>~/.gemini/policies/yap.toml</span>
               <span class="q">Antigravity</span><span>~/.gemini/antigravity-cli/settings.json</span>
               <span class="q">Kiro</span><span>autoApprove in ~/.kiro/settings/mcp.json</span>
               <span class="q">Amp</span><span>never asks for servers in its global settings</span>
@@ -149,7 +148,7 @@ approval_mode = "approve"</pre>
           <div class="way">
             <div class="head">Allow once when asked</div>
             <div class="prompt">
-              <span class="q">GitHub Copilot · Grok Build · Windsurf · Claude app</span>
+              <span class="q">GitHub Copilot · Grok Build CLI · Windsurf · Claude app</span>
               <span>These keep their own list of trusted tools. When one asks about yap, pick the option that always allows it.</span>
             </div>
             <p class="small foot-note">It only ever asks about speak, unsay and voice_status.</p>

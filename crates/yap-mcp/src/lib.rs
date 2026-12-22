@@ -83,7 +83,7 @@ pub fn display_name(client: &str) -> String {
         ("claude-ai", "Claude"),
         ("claude", "Claude"),
         ("codex", "Codex"),
-        ("cursor", "Cursor"),
+        ("cursor", "Grok Build"),
         ("grok", "Grok Build"),
         ("gemini", "Gemini CLI"),
         ("antigravity", "Antigravity"),

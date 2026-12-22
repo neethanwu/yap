@@ -181,8 +181,19 @@ fn refresh_skill_files(ctx: &Context) {
             return;
         };
         let skill = yap_core::skill::skill(&settings);
-        if let Err(e) = agents::refresh_skills(&agents::Env::detect(&paths), &skill) {
+        let env = agents::Env::detect(&paths);
+        if let Err(e) = agents::refresh_skills(&env, &skill) {
             tracing::warn!("couldn't refresh the skill files: {e}");
+        }
+        // Once: agents connected before 0.3.2 don't have their line yet. If the user deletes
+        // one later, it stays deleted.
+        if !paths.lines_added().exists() {
+            match agents::add_missing_lines(&env, &skill) {
+                Ok(()) => {
+                    let _ = std::fs::write(paths.lines_added(), "");
+                }
+                Err(e) => tracing::warn!("couldn't tell the agents when to speak: {e}"),
+            }
         }
     });
 }

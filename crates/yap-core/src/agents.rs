@@ -1,5 +1,6 @@
 //! Finding the agents on this Mac and connecting yap to them: the MCP server entry, the
-//! permission that lets `speak` run without a confirmation, and the skill file.
+//! permission that lets `speak` run without a confirmation, the skill file, and one line
+//! in its global instructions.
 //!
 //! Every change touches only what yap owns. The first time yap edits a file it keeps a
 //! copy next to it (`<file>.yap-backup`). Disconnecting removes exactly what connecting
@@ -127,6 +128,23 @@ enum Skills {
     None,
 }
 
+/// Where the agent keeps instructions for every session. Yap's one line there says when to
+/// speak: most agents hide MCP tools until they search for one, and skills are easy to
+/// pass over. Measured with real sessions, Codex and Claude Code hardly ever spoke without
+/// it and nearly always did with it.
+#[derive(Clone, Copy)]
+enum Line {
+    /// A folder of rules: yap has its own file there, after `head`.
+    Own {
+        file: &'static str,
+        head: &'static str,
+    },
+    /// One file, the user's: yap adds a marked line. The first with any text is the one read.
+    Marked { files: &'static [&'static str] },
+    /// No file we know of.
+    None,
+}
+
 struct Agent {
     id: &'static str,
     name: &'static str,
@@ -137,6 +155,7 @@ struct Agent {
     mcp: Mcp,
     allow: &'static [Allow],
     skills: Skills,
+    line: Line,
 }
 
 const SERVER: &str = "yap";
@@ -183,6 +202,10 @@ const AGENTS: &[Agent] = &[
             value: "mcp__yap__{tool}",
         }],
         skills: Skills::Claude,
+        line: Line::Own {
+            file: ".claude/rules/yap.md",
+            head: "",
+        },
     },
     Agent {
         id: "codex",
@@ -194,6 +217,9 @@ const AGENTS: &[Agent] = &[
         },
         allow: &[Allow::CodexTool],
         skills: Skills::Shared,
+        line: Line::Marked {
+            files: &[".codex/AGENTS.override.md", ".codex/AGENTS.md"],
+        },
     },
     Agent {
         id: "claude-desktop",
@@ -207,12 +233,14 @@ const AGENTS: &[Agent] = &[
         },
         allow: &[],
         skills: Skills::None,
+        line: Line::None,
     },
     Agent {
+        // Cursor until November 2026. Its files and folders kept their names.
         id: "cursor",
-        name: "Cursor",
+        name: "Grok Build",
         marks: &[".cursor"],
-        bins: &["cursor"],
+        bins: &["cursor", "grok-build"],
         mcp: Mcp::Json {
             file: ".cursor/mcp.json",
             at: &["mcpServers"],
@@ -224,10 +252,14 @@ const AGENTS: &[Agent] = &[
             value: "yap:{tool}",
         }],
         skills: Skills::Shared,
+        line: Line::Own {
+            file: ".cursor/rules/yap.mdc",
+            head: "---\nalwaysApply: true\n---\n\n",
+        },
     },
     Agent {
         id: "grok",
-        name: "Grok Build",
+        name: "Grok Build CLI",
         marks: &[".grok"],
         bins: &["grok"],
         mcp: Mcp::Toml {
@@ -235,6 +267,10 @@ const AGENTS: &[Agent] = &[
         },
         allow: &[],
         skills: Skills::Shared,
+        line: Line::Own {
+            file: ".grok/rules/yap.md",
+            head: "",
+        },
     },
     Agent {
         id: "gemini",
@@ -251,6 +287,7 @@ const AGENTS: &[Agent] = &[
             contents: GEMINI_POLICY,
         }],
         skills: Skills::Shared,
+        line: Line::None,
     },
     Agent {
         id: "antigravity",
@@ -268,6 +305,10 @@ const AGENTS: &[Agent] = &[
             value: "mcp(yap/{tool})",
         }],
         skills: Skills::Shared,
+        line: Line::Own {
+            file: ".gemini/config/rules/yap.md",
+            head: "---\ntrigger: always_on\n---\n\n",
+        },
     },
     Agent {
         id: "copilot",
@@ -281,6 +322,10 @@ const AGENTS: &[Agent] = &[
         },
         allow: &[],
         skills: Skills::Shared,
+        line: Line::Own {
+            file: ".copilot/instructions/yap.instructions.md",
+            head: "---\napplyTo: \"**\"\n---\n\n",
+        },
     },
     Agent {
         id: "kiro",
@@ -294,6 +339,10 @@ const AGENTS: &[Agent] = &[
         },
         allow: &[],
         skills: Skills::Shared,
+        line: Line::Own {
+            file: ".kiro/steering/yap.md",
+            head: "---\ninclusion: always\n---\n\n",
+        },
     },
     Agent {
         id: "windsurf",
@@ -307,6 +356,7 @@ const AGENTS: &[Agent] = &[
         },
         allow: &[],
         skills: Skills::Shared,
+        line: Line::None,
     },
     Agent {
         id: "amp",
@@ -321,6 +371,7 @@ const AGENTS: &[Agent] = &[
         },
         allow: &[],
         skills: Skills::Shared,
+        line: Line::None,
     },
 ];
 
@@ -331,9 +382,17 @@ fn find(id: &str) -> Result<&'static Agent> {
         .ok_or_else(|| Error::Agent(format!("yap doesn't know an agent called \"{id}\"")))
 }
 
+/// Agents yap no longer offers. One that is still connected stays listed, so it can be
+/// turned off, and keeps working until then. Google replaced Gemini CLI with Antigravity.
+const RETIRED: &[&str] = &["gemini"];
+
 /// Every agent yap knows, installed or not.
 pub fn list(env: &Env) -> Vec<Status> {
-    AGENTS.iter().map(|a| status(env, a)).collect()
+    AGENTS
+        .iter()
+        .map(|a| status(env, a))
+        .filter(|s| s.connected || !RETIRED.contains(&s.id))
+        .collect()
 }
 
 fn status(env: &Env, a: &Agent) -> Status {
@@ -371,6 +430,9 @@ pub fn connect(env: &Env, id: &str, skill: &str) -> Result<String> {
     for file in files(a) {
         back_up(&env.path(file))?;
     }
+    if let Line::Marked { files } = a.line {
+        back_up(&marked_file(env, files))?;
+    }
     match &a.mcp {
         Mcp::ClaudeCode => claude_add(env)?,
         Mcp::Json { file, at, entry } => {
@@ -407,6 +469,7 @@ pub fn connect(env: &Env, id: &str, skill: &str) -> Result<String> {
         }
     }
     write_skill(env, a.skills, skill)?;
+    add_line(env, a, skill)?;
     Ok(format!(
         "Connected. Start a new {} session to use it.",
         a.name
@@ -474,6 +537,7 @@ pub fn disconnect(env: &Env, id: &str) -> Result<String> {
     if !shared_still_used {
         remove_skill(env, a.skills)?;
     }
+    remove_line(env, a)?;
     Ok(format!("Disconnected from {}.", a.name))
 }
 
@@ -484,6 +548,133 @@ pub fn refresh_skills(env: &Env, skill: &str) -> Result<()> {
             && file.exists()
         {
             write_file(&file, &skill_markdown(skill))?;
+        }
+    }
+    for a in AGENTS {
+        match a.line {
+            Line::Own { file, head } => {
+                let file = env.path(file);
+                if file.exists() {
+                    write_file(&file, &own_line(head, skill))?;
+                }
+            }
+            Line::Marked { files } => {
+                for file in marked_files(env, files) {
+                    if read_text(&file)?.is_some_and(|t| marked_span(&t).is_some()) {
+                        mark_line(&file, skill)?;
+                    }
+                }
+            }
+            Line::None => {}
+        }
+    }
+    Ok(())
+}
+
+// ---- The line in each agent's global instructions ---------------------------------------
+
+const LINE_START: &str = "<!-- yap:start -->";
+const LINE_END: &str = "<!-- yap:end -->";
+
+/// The skill's first line, which says when to speak.
+fn line(skill: &str) -> &str {
+    skill.lines().next().unwrap_or_default()
+}
+
+fn own_line(head: &str, skill: &str) -> String {
+    format!("{head}{}\n", line(skill))
+}
+
+/// Links are followed, so that a dotfiles setup keeps its link.
+fn marked_files(env: &Env, files: &[&str]) -> Vec<PathBuf> {
+    files
+        .iter()
+        .map(|f| {
+            let file = env.path(f);
+            file.canonicalize().unwrap_or(file)
+        })
+        .collect()
+}
+
+/// The one the agent reads: the first with any text, else the last, its usual one.
+fn marked_file(env: &Env, files: &[&str]) -> PathBuf {
+    let mut all = marked_files(env, files);
+    let usual = all.pop().expect("a file");
+    all.into_iter()
+        .find(|f| matches!(read_text(f), Ok(Some(_))))
+        .unwrap_or(usual)
+}
+
+/// Where yap's line is in `text`, markers included.
+fn marked_span(text: &str) -> Option<std::ops::Range<usize>> {
+    let start = text.find(LINE_START)?;
+    let end = start + text[start..].find(LINE_END)? + LINE_END.len();
+    Some(start..end)
+}
+
+fn add_line(env: &Env, a: &Agent, skill: &str) -> Result<()> {
+    match a.line {
+        Line::Own { file, head } => write_file(&env.path(file), &own_line(head, skill)),
+        Line::Marked { files } => mark_line(&marked_file(env, files), skill),
+        Line::None => Ok(()),
+    }
+}
+
+/// Add yap's line to the user's file, or bring it up to date.
+fn mark_line(file: &Path, skill: &str) -> Result<()> {
+    let marked = format!("{LINE_START}\n{}\n{LINE_END}", line(skill));
+    let text = match read_text(file)? {
+        None => format!("{marked}\n"),
+        Some(mut t) => {
+            if let Some(span) = marked_span(&t) {
+                t.replace_range(span, &marked);
+                t
+            } else {
+                format!("{}\n\n{marked}\n", t.trim_end_matches('\n'))
+            }
+        }
+    };
+    write_file(file, &text)
+}
+
+fn remove_line(env: &Env, a: &Agent) -> Result<()> {
+    match a.line {
+        Line::Own { file, .. } => remove_file(&env.path(file)),
+        Line::Marked { files } => marked_files(env, files)
+            .iter()
+            .try_for_each(|f| unmark_line(f)),
+        Line::None => Ok(()),
+    }
+}
+
+fn unmark_line(file: &Path) -> Result<()> {
+    let Some(mut text) = read_text(file)? else {
+        return Ok(());
+    };
+    let Some(span) = marked_span(&text) else {
+        return Ok(());
+    };
+    text.replace_range(span, "");
+    if text.trim().is_empty() {
+        return remove_file(file);
+    }
+    // At the end of the file, where yap put it, leave no gap behind.
+    if text.ends_with("\n\n") {
+        text.truncate(text.trim_end_matches('\n').len() + 1);
+    }
+    write_file(file, &text)
+}
+
+/// Agents connected by a version before 0.3.2 have no line: add it. The caller does this
+/// once, so a user who deletes a line doesn't get it back.
+pub fn add_missing_lines(env: &Env, skill: &str) -> Result<()> {
+    for a in AGENTS {
+        // An agent whose config can't be read is left alone, and doesn't stop the others.
+        if connected(env, a).unwrap_or(false) {
+            if let Line::Marked { files } = a.line {
+                back_up(&marked_file(env, files))?;
+            }
+            add_line(env, a, skill)?;
         }
     }
     Ok(())
@@ -546,10 +737,10 @@ fn skill_file(env: &Env, which: Skills) -> Option<PathBuf> {
 }
 
 fn skill_markdown(skill: &str) -> String {
-    format!(
-        "---\nname: yap\ndescription: Your voice. How and when to talk to the user out loud with \
-         yap's speak tool, and how to share the voice with other agents.\n---\n\n{skill}"
-    )
+    // Agents list every skill by its description, so it carries the skill's first line:
+    // when to speak. A JSON string is a valid YAML one, quotes and colons included.
+    let lead = json!(skill.lines().next().unwrap_or_default());
+    format!("---\nname: yap\ndescription: {lead}\n---\n\n{skill}")
 }
 
 fn write_skill(env: &Env, which: Skills, skill: &str) -> Result<()> {
@@ -865,7 +1056,16 @@ mod tests {
     fn files_yap_created_are_gone_after_disconnecting() {
         let dir = tempfile::tempdir().unwrap();
         let e = env(dir.path());
-        for id in ["codex", "grok", "amp", "antigravity", "claude-code"] {
+        for id in [
+            "codex",
+            "grok",
+            "cursor",
+            "amp",
+            "antigravity",
+            "claude-code",
+            "copilot",
+            "kiro",
+        ] {
             connect(&e, id, "# skill").unwrap();
             disconnect(&e, id).unwrap();
         }
@@ -899,6 +1099,20 @@ mod tests {
     }
 
     #[test]
+    fn a_retired_agent_is_listed_only_until_it_is_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = env(dir.path());
+        std::fs::create_dir_all(dir.path().join(".gemini")).unwrap();
+        std::fs::write(dir.path().join(".gemini/settings.json"), "{\"a\": 1}\n").unwrap();
+        let listed = || list(&e).iter().any(|s| s.id == "gemini");
+        assert!(!listed());
+        connect(&e, "gemini", "# skill").unwrap();
+        assert!(listed());
+        disconnect(&e, "gemini").unwrap();
+        assert!(!listed());
+    }
+
+    #[test]
     fn gemini_gets_its_own_policy_file() {
         let dir = tempfile::tempdir().unwrap();
         let e = env(dir.path());
@@ -921,6 +1135,113 @@ mod tests {
         assert_eq!(read(home, ".cursor/mcp.json"), broken);
         let s = list(&e).into_iter().find(|s| s.id == "cursor").unwrap();
         assert!(s.installed && !s.connected && s.note.is_some());
+    }
+
+    #[test]
+    fn codex_gets_one_line_in_its_instructions_and_loses_it_again() {
+        for name in ["AGENTS.md", "AGENTS.override.md"] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let file = format!(".codex/{name}");
+            std::fs::create_dir_all(home.join(".codex")).unwrap();
+            let original = "# Mine\n\nBe brief.\n";
+            std::fs::write(home.join(&file), original).unwrap();
+            let e = env(home);
+
+            connect(&e, "codex", "Speak when done.\nmore").unwrap();
+            connect(&e, "codex", "Speak when done.\nmore").unwrap();
+            let want = |line: &str| format!("{original}\n{LINE_START}\n{line}\n{LINE_END}\n");
+            assert_eq!(read(home, &file), want("Speak when done."));
+            refresh_skills(&e, "Sound is off.\nmore").unwrap();
+            assert_eq!(read(home, &file), want("Sound is off."));
+
+            // Text the user adds after it stays.
+            std::fs::write(home.join(&file), want("x") + "\nLater.\n").unwrap();
+            disconnect(&e, "codex").unwrap();
+            let left = read(home, &file);
+            assert!(left.starts_with(original) && left.ends_with("Later.\n"));
+            assert!(!left.contains("yap"));
+
+            std::fs::write(home.join(&file), original).unwrap();
+            connect(&e, "codex", "Speak.").unwrap();
+            disconnect(&e, "codex").unwrap();
+            assert_eq!(read(home, &file), original);
+        }
+    }
+
+    #[test]
+    fn agents_with_a_rules_folder_get_their_own_file() {
+        for (id, file) in [
+            ("claude-code", ".claude/rules/yap.md"),
+            ("antigravity", ".gemini/config/rules/yap.md"),
+            ("copilot", ".copilot/instructions/yap.instructions.md"),
+            ("kiro", ".kiro/steering/yap.md"),
+            ("cursor", ".cursor/rules/yap.mdc"),
+            ("grok", ".grok/rules/yap.md"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let e = env(home);
+            connect(&e, id, "Speak.\nmore").unwrap();
+            assert!(read(home, file).ends_with("Speak.\n"), "{id}");
+            refresh_skills(&e, "Sound is off.\nmore").unwrap();
+            assert!(read(home, file).ends_with("Sound is off.\n"), "{id}");
+            std::fs::remove_file(home.join(file)).unwrap();
+            refresh_skills(&e, "Speak.").unwrap();
+            assert!(!home.join(file).exists(), "{id}: deleted by the user");
+            add_missing_lines(&e, "Speak.").unwrap();
+            assert!(home.join(file).exists(), "{id}");
+            disconnect(&e, id).unwrap();
+            assert!(!home.join(file).exists(), "{id}");
+        }
+    }
+
+    #[test]
+    fn an_override_added_later_leaves_no_line_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let e = env(home);
+        connect(&e, "codex", "Speak.").unwrap();
+        std::fs::write(home.join(".codex/AGENTS.override.md"), "Mine.\n").unwrap();
+        connect(&e, "codex", "Speak.").unwrap();
+        disconnect(&e, "codex").unwrap();
+        assert_eq!(read(home, ".codex/AGENTS.override.md"), "Mine.\n");
+        assert!(!home.join(".codex/AGENTS.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_instructions_file_stays_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(home.join("dotfiles.md"), "Mine.\n").unwrap();
+        let link = home.join(".codex/AGENTS.md");
+        std::os::unix::fs::symlink(home.join("dotfiles.md"), &link).unwrap();
+        connect(&env(home), "codex", "Speak.").unwrap();
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert!(read(home, "dotfiles.md").contains("Speak."));
+    }
+
+    #[test]
+    fn a_line_the_user_deleted_stays_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let e = env(home);
+        add_missing_lines(&e, "Speak.").unwrap();
+        assert!(!home.join(".codex").exists(), "not connected, not touched");
+        connect(&e, "codex", "Speak.").unwrap();
+        std::fs::remove_file(home.join(".codex/AGENTS.md")).unwrap();
+        refresh_skills(&e, "Speak more.").unwrap();
+        assert!(!home.join(".codex/AGENTS.md").exists());
+        add_missing_lines(&e, "Speak.").unwrap();
+        assert!(read(home, ".codex/AGENTS.md").contains("Speak."));
+    }
+
+    #[test]
+    fn the_skill_is_listed_by_when_to_speak() {
+        let text = skill_markdown("Your \"voice\": speak.\n\n# More");
+        assert!(text.contains("\ndescription: \"Your \\\"voice\\\": speak.\"\n---\n"));
     }
 
     #[test]

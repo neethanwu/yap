@@ -117,14 +117,19 @@ fn how_often(h: HowOften) -> (&'static str, &'static str) {
         ),
         HowOften::Balanced => (
             "Balanced",
-            "Speak when a colleague would walk over: you finished something that matters, you're blocked \
-             and need a decision, or you found something surprising or risky. Stay quiet through routine steps.",
+            "Speak when a colleague would walk over: you finished work the user was waiting on, you need a \
+             decision, or you found something surprising or risky. Stay quiet for quick answers and routine steps.",
         ),
         HowOften::Quiet => (
             "Quiet",
             "Speak only when you need the user: a question, a blocker, or something that must not wait.",
         ),
     }
+}
+
+/// When the user wants to be spoken to.
+fn when(h: HowOften) -> &'static str {
+    how_often(h).1
 }
 
 /// What the voice in use understands: its markup and whether `style` works. The last
@@ -140,11 +145,36 @@ pub fn voice(settings: &Settings) -> String {
     format!("{}\n{style}", Markup::for_model(provider, model).guide())
 }
 
+/// The longest first line Codex passes on while a server's tools are hidden.
+#[cfg(test)]
+const LEAD_MAX: usize = 250;
+
+/// One line that stands on its own: what the voice is and when to use it. Many agents hide
+/// MCP tools until searched for and show only a line about them: Codex the first line of
+/// the instructions, others the skill's description. So this is that line, in both places
+/// and in each agent's global instructions (see `agents`).
+pub fn lead(settings: &Settings) -> String {
+    if settings.sound {
+        format!(
+            "yap gives you a voice: its speak tool. {}",
+            when(settings.how_often)
+        )
+    } else {
+        "yap gives you a voice, but the user has turned its sound off. Don't call speak \
+         unless they ask you to talk."
+            .into()
+    }
+}
+
 /// The whole skill, for the settings in force now.
 pub fn skill(settings: &Settings) -> String {
     let (often_name, often) = how_often(settings.how_often);
+    let lead = lead(settings);
     format!(
-        "# You have a voice now
+        "{lead}
+If speak isn't among your tools yet, load it with your tool search first.
+
+# You have a voice now
 
 yap is not text-to-speech for your replies. It is a new channel to the user: your voice,
 in the room with them, even when they are not looking at the screen.
@@ -251,6 +281,28 @@ mod tests {
         ];
         for (p, m, want) in cases {
             assert_eq!(Markup::for_model(p, m), want, "{m}");
+        }
+    }
+
+    #[test]
+    fn the_first_line_says_when_to_speak_and_survives_every_cut() {
+        for how_often in [HowOften::Chatty, HowOften::Balanced, HowOften::Quiet] {
+            for provider in [ProviderId::Elevenlabs, ProviderId::Fish] {
+                let mut s = Settings {
+                    how_often,
+                    provider,
+                    ..Settings::default()
+                };
+                let text = skill(&s);
+                let first = text.lines().next().unwrap();
+                assert!(first.contains(when(how_often)), "{first}");
+                assert!(first.chars().count() <= LEAD_MAX, "{first}");
+                // Claude Code cuts a server's instructions here.
+                assert!(text.chars().count() <= 4096);
+
+                s.sound = false;
+                assert!(skill(&s).lines().next().unwrap().contains("sound off"));
+            }
         }
     }
 

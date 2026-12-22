@@ -6,7 +6,17 @@ yap lives in your Mac's menu bar and lets coding agents talk to you. Speaking is
 
 > "Tests pass and the migration is done. One question: should old exports keep their file names?"
 
-It works with Claude Code, Codex, the Claude app, Cursor, Gemini CLI, GitHub Copilot, Windsurf, Kiro, Amp, Antigravity and Grok Build.
+It works with Claude Code, Codex, the Claude app, Grok Build (formerly Cursor), GitHub Copilot, Windsurf, Kiro, Amp and Antigravity.
+
+Paste this to your agent, and it installs yap for you:
+
+```text
+Install yap on this Mac so you can talk to me out loud. Run this outside your sandbox, if you have one:
+curl -fsSL https://releases.neethanwu.com/yap/install.sh | sh
+Then tell me which agents it connected, and remind me to add a speech service key in yap's settings myself (never ask me for the key here) and to start a new session to hear you. Source: https://github.com/neethanwu/yap
+```
+
+Or run it in a terminal:
 
 ```sh
 curl -fsSL https://releases.neethanwu.com/yap/install.sh | sh
@@ -28,7 +38,7 @@ Keys are kept in your login keychain.
 
 ## What the agent gets
 
-yap connects each agent three ways: an MCP server (`yap mcp`), a skill that explains how to talk, and permission to use the tools without asking each time.
+yap connects each agent with an MCP server (`yap mcp`), a skill that explains how to talk, and permission to use the tools without asking each time. It also adds one line about when to speak to the agent's global instructions, because many agents hide tools until they look for them. Claude Code, Grok Build, Antigravity, GitHub Copilot and Kiro get it as a rules file of its own; Codex gets a marked line in `~/.codex/AGENTS.md`. Disconnecting takes it all out again.
 
 | Tool | What it does |
 |---|---|
