@@ -72,7 +72,7 @@ Keys are kept in your login keychain.
 Turn any agent on or off in settings. Off removes only what yap added.
 
 <p align="center">
-  <img src=".github/readme/agents.jpg" width="728" alt="The Agents list in yap's settings, with Claude Code, Codex and Antigravity ready and Grok Build off.">
+  <img src=".github/readme/agents.jpg" width="600" alt="The Agents list in yap's settings, with Claude Code, Codex and Antigravity ready and Grok Build off.">
 </p>
 
 ### What each one gets
