@@ -1,4 +1,5 @@
 /target
+/yap-video
 .DS_Store
 *.log
 .wrangler/

@@ -1,12 +1,39 @@
-# yap
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/readme/wordmark-dark.svg">
+    <img src=".github/readme/wordmark.svg" alt="yap" width="220">
+  </picture>
+</p>
 
-**Give your AI agents a voice.**
+<p align="center">
+  <b>Your agents, out loud.</b><br>
+  Give the agents on your Mac a voice.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-314DE9"></a>
+  <img alt="macOS 14.4 or later" src="https://img.shields.io/badge/macOS-14.4%2B-0E1015?logo=apple&logoColor=white">
+  <img alt="Apple silicon and Intel" src="https://img.shields.io/badge/Apple%20silicon-Intel-0E1015">
+  <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-0E1015?logo=rust&logoColor=white">
+  <img alt="Works over MCP" src="https://img.shields.io/badge/works%20over-MCP-0E1015?logo=modelcontextprotocol&logoColor=white">
+  <img alt="No account, no analytics" src="https://img.shields.io/badge/no%20account-no%20analytics-0E1015">
+</p>
+
+<p align="center">
+  <img src=".github/readme/hero.webp" width="728" alt="Claude Code and Codex share one voice. Claude Code speaks while Codex waits its turn in yap's menu bar panel, then Codex speaks.">
+</p>
+
+<p align="center">
+  <a href="https://neethanwu.com/yap">Website</a> · <a href="#install">Install</a> · <a href="#voices">Voices</a> · <a href="#private-by-design">Privacy</a>
+</p>
 
 yap lives in your Mac's menu bar and lets coding agents talk to you. Speaking is a tool the agent chooses to use, like a person would. It doesn't read its replies aloud. It says the part worth hearing: the result, a question it needs answered, or a short progress update.
 
 > "Tests pass and the migration is done. One question: should old exports keep their file names?"
 
 It works with Claude Code, Codex, the Claude app, Grok Build (formerly Cursor), GitHub Copilot, Windsurf, Kiro, Amp and Antigravity.
+
+## Install
 
 Paste this to your agent, and it installs yap for you:
 
@@ -36,7 +63,19 @@ Requires macOS 14.4 or later. yap updates itself in the background and installs 
 
 Keys are kept in your login keychain.
 
-## What the agent gets
+<p align="center">
+  <img src=".github/readme/voice.jpg" width="728" alt="The Voice card in yap's settings: the voice Naomi from Fish Audio, its model and speed, and a Say it button.">
+</p>
+
+## Your agents
+
+Turn any agent on or off in settings. Off removes only what yap added.
+
+<p align="center">
+  <img src=".github/readme/agents.jpg" width="728" alt="The Agents list in yap's settings, with Claude Code, Codex and Antigravity ready and Grok Build off.">
+</p>
+
+### What each one gets
 
 yap connects each agent with an MCP server (`yap mcp`), a skill that explains how to talk, and permission to use the tools without asking each time. It also adds one line about when to speak to the agent's global instructions, because many agents hide tools until they look for them. Where an agent has a rules folder, the line is a file of its own there; Codex and Amp get a marked line in their global `AGENTS.md`. Disconnecting takes it all out again.
 
