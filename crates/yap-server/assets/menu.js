@@ -146,7 +146,9 @@ function main() {
         <button class="x" data-do="all-set" aria-label="Dismiss">${CLOSE}</button></section>`
     : "";
   const said = updateText(s?.update, ui.asked);
-  const updates = said ? `<span class="aside">${esc(said)}</span>` : "";
+  // While yap updates, that is the row: there is nothing left to check for.
+  const busy = ["downloading", "ready", "installing"].includes(s?.update?.status);
+  const updates = said && !busy ? `<span class="aside">${esc(said)}</span>` : "";
   return `${allSet}${status()}
     <nav class="rows">
       ${row("service", "Speech service", name(provider()), "service")}
@@ -160,7 +162,7 @@ function main() {
     <hr>
     <nav class="rows">
       <button class="row plain" data-do="settings">${glyph("settings")}<span class="label">Open settings…</span></button>
-      <button class="row plain" data-do="updates">${glyph("updates")}<span class="label">Check for updates</span>${updates || `<kbd>${esc(s?.version || "")}</kbd>`}</button>
+      <button class="row plain" data-do="updates">${glyph("updates")}<span class="label">${busy ? esc(said) : "Check for updates"}</span>${busy ? "" : updates || `<kbd>${esc(s?.version || "")}</kbd>`}</button>
       <button class="row plain" data-do="quit">${glyph("quit")}<span class="label">Quit yap</span></button>
     </nav>`;
 }

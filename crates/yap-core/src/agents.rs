@@ -356,7 +356,10 @@ const AGENTS: &[Agent] = &[
         },
         allow: &[],
         skills: Skills::Shared,
-        line: Line::None,
+        line: Line::Own {
+            file: ".devin/rules/yap.md",
+            head: "---\ntrigger: always_on\n---\n\n",
+        },
     },
     Agent {
         id: "amp",
@@ -371,7 +374,9 @@ const AGENTS: &[Agent] = &[
         },
         allow: &[],
         skills: Skills::Shared,
-        line: Line::None,
+        line: Line::Marked {
+            files: &[".config/amp/AGENTS.md"],
+        },
     },
 ];
 
@@ -1178,6 +1183,7 @@ mod tests {
             ("kiro", ".kiro/steering/yap.md"),
             ("cursor", ".cursor/rules/yap.mdc"),
             ("grok", ".grok/rules/yap.md"),
+            ("windsurf", ".devin/rules/yap.md"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let home = dir.path();

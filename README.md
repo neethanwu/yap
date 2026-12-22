@@ -38,7 +38,7 @@ Keys are kept in your login keychain.
 
 ## What the agent gets
 
-yap connects each agent with an MCP server (`yap mcp`), a skill that explains how to talk, and permission to use the tools without asking each time. It also adds one line about when to speak to the agent's global instructions, because many agents hide tools until they look for them. Claude Code, Grok Build, Antigravity, GitHub Copilot and Kiro get it as a rules file of its own; Codex gets a marked line in `~/.codex/AGENTS.md`. Disconnecting takes it all out again.
+yap connects each agent with an MCP server (`yap mcp`), a skill that explains how to talk, and permission to use the tools without asking each time. It also adds one line about when to speak to the agent's global instructions, because many agents hide tools until they look for them. Where an agent has a rules folder, the line is a file of its own there; Codex and Amp get a marked line in their global `AGENTS.md`. Disconnecting takes it all out again.
 
 | Tool | What it does |
 |---|---|

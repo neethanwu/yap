@@ -127,11 +127,6 @@ fn how_often(h: HowOften) -> (&'static str, &'static str) {
     }
 }
 
-/// When the user wants to be spoken to.
-fn when(h: HowOften) -> &'static str {
-    how_often(h).1
-}
-
 /// What the voice in use understands: its markup and whether `style` works. The last
 /// section of the skill, and what an agent is told again if the voice changes mid-session.
 pub fn voice(settings: &Settings) -> String {
@@ -149,20 +144,32 @@ pub fn voice(settings: &Settings) -> String {
 #[cfg(test)]
 const LEAD_MAX: usize = 250;
 
-/// One line that stands on its own: what the voice is and when to use it. Many agents hide
-/// MCP tools until searched for and show only a line about them: Codex the first line of
-/// the instructions, others the skill's description. So this is that line, in both places
-/// and in each agent's global instructions (see `agents`).
+/// One line that stands on its own: when to use the voice, and with which tool. Many agents
+/// hide MCP tools until searched for and show only a line about them: Codex the first line
+/// of the instructions, others the skill's description. So this is that line, in both
+/// places and in each agent's global instructions (see `agents`).
+///
+/// It names a moment and an action. "Speak when a colleague would walk over" read well but
+/// was passed over in Codex with a lot else in its context; this wasn't.
 pub fn lead(settings: &Settings) -> String {
-    if settings.sound {
-        format!(
-            "yap gives you a voice: its speak tool. {}",
-            when(settings.how_often)
-        )
-    } else {
-        "yap gives you a voice, but the user has turned its sound off. Don't call speak \
-         unless they ask you to talk."
-            .into()
+    const SAY: &str = "out loud with yap's speak tool (hidden? find it with tool search)";
+    if !settings.sound {
+        return "yap gives you a voice, but the user has turned its sound off. Don't call speak \
+                unless they ask you to talk."
+            .into();
+    }
+    match settings.how_often {
+        HowOften::Chatty => format!(
+            "Before you end a turn where you did real work or need something from the user, tell them {SAY}."
+        ),
+        HowOften::Balanced => format!(
+            "Before you end a turn with a question, a surprise, or finished work that took a while, \
+             tell the user {SAY}. Stay silent for quick answers and small edits."
+        ),
+        HowOften::Quiet => format!(
+            "Before you end a turn that needs the user (a question, a blocker, something that can't \
+             wait), tell them {SAY}. Otherwise stay silent."
+        ),
     }
 }
 
@@ -172,7 +179,6 @@ pub fn skill(settings: &Settings) -> String {
     let lead = lead(settings);
     format!(
         "{lead}
-If speak isn't among your tools yet, load it with your tool search first.
 
 # You have a voice now
 
@@ -295,7 +301,7 @@ mod tests {
                 };
                 let text = skill(&s);
                 let first = text.lines().next().unwrap();
-                assert!(first.contains(when(how_often)), "{first}");
+                assert!(first.contains("yap's speak tool"), "{first}");
                 assert!(first.chars().count() <= LEAD_MAX, "{first}");
                 // Claude Code cuts a server's instructions here.
                 assert!(text.chars().count() <= 4096);
