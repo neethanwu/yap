@@ -54,7 +54,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 
 if [ "${YAP_SIGN:-1}" != 0 ]; then
-  identity=${YAP_SIGN_IDENTITY:-"Developer ID Application: Hallidai Inc. (AV25N53237)"}
+  identity=$(scripts/identity.sh)
   codesign --force --options runtime $timestamp --sign "$identity" "$app"
   codesign --verify --strict "$app"
 fi

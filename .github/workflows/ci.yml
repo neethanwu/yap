@@ -1,11 +1,24 @@
 name: ci
 on:
-  # Run by hand: Actions > ci > Run workflow, or `gh workflow run ci`.
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
+# Pull requests run other people's code: read access only, and no secrets in this file.
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the run before it.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  rust:
+  # main's branch rule requires both jobs by name: "test" and "build".
+  test:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       # rustup reads rust-toolchain.toml: the pinned version, rustfmt, clippy and both macOS targets.
@@ -14,9 +27,15 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      - run: YAP_SIGN=0 scripts/build-universal.sh
+
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # No certificate here, so this also checks that anyone can build yap.
+      - run: scripts/build-universal.sh
+      - run: codesign --verify --strict target/universal/yap.app
       - run: test "$(target/universal/yap version)" = "$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "yap") | .version')"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: yap-macos-universal
-          path: target/universal/yap

@@ -1,9 +1,10 @@
 #!/bin/sh
-# Sign a yap binary with the Hallidai Developer ID.
+# Sign a yap binary, with the identity scripts/identity.sh picks: the Hallidai Developer ID,
+# or an ad hoc signature on a Mac that doesn't have it.
 #
 # The keychain trusts a signed binary by its team and identifier, not by the exact
 # file, so after one "Always Allow" a rebuilt yap reads its keys without asking again.
-# Unsigned builds look like a new app every time and get a password prompt.
+# Unsigned and ad hoc builds look like a new app every time and get a password prompt.
 #
 # Usage: scripts/sign.sh [binary]   (default: target/release/yap)
 # YAP_SIGN_IDENTITY overrides the identity; "-" signs ad hoc (no stable trust).
@@ -13,7 +14,7 @@ cd "$(dirname "$0")/.."
 if [ "${YAP_RELEASE:-0}" = 1 ]; then timestamp=--timestamp; else timestamp=--timestamp=none; fi
 
 bin=${1:-target/release/yap}
-identity=${YAP_SIGN_IDENTITY:-"Developer ID Application: Hallidai Inc. (AV25N53237)"}
+identity=$(scripts/identity.sh)
 
 codesign --force --options runtime $timestamp \
   --identifier com.hallidai.yap --sign "$identity" "$bin"

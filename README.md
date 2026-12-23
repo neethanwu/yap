@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://neethanwu.com/yap">Website</a> · <a href="#install">Install</a> · <a href="#voices">Voices</a> · <a href="#private-by-design">Privacy</a>
+  <a href="https://neethanwu.com/yap">Website</a> · <a href="#install">Install</a> · <a href="#voices">Voices</a> · <a href="#private-by-design">Privacy</a> · <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
 yap lives in your Mac's menu bar and lets coding agents talk to you. Speaking is a tool the agent chooses to use, like a person would. It doesn't read its replies aloud. It says the part worth hearing: the result, a question it needs answered, or a short progress update.
@@ -125,10 +125,10 @@ yap is a Rust workspace:
 
 ```sh
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
-scripts/build.sh            # signed app for this Mac: target/release/yap.app
+scripts/build.sh            # app for this Mac: target/release/yap.app
 scripts/build-universal.sh  # universal binary
 ```
 
-To test without touching your real setup, set `YAP_HOME`, `YAP_PORT` and `YAP_AGENT_HOME` to scratch values.
+You don't need an Apple certificate or a speech service key to build yap and run its tests. [CONTRIBUTING.md](CONTRIBUTING.md) covers testing without touching your real setup, sending a pull request, and releasing your own version.
 
 MIT License

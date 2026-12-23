@@ -1,0 +1,52 @@
+name: Something isn't working
+description: Report a bug in yap
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please don't paste speech service keys or anything private.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen again?
+    validations:
+      required: true
+  - type: input
+    id: yap
+    attributes:
+      label: yap version
+      description: Run `yap version`.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and chip
+      placeholder: "15.2, Apple silicon"
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent
+      placeholder: Claude Code, Codex…
+  - type: dropdown
+    id: service
+    attributes:
+      label: Speech service
+      options:
+        - OpenRouter
+        - ElevenLabs
+        - Fish Audio
+        - None yet
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: The output of `yap status`, a screenshot, or lines from `~/.yap/yap.log`. The log never holds what an agent said.
