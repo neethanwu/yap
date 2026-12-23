@@ -2810,7 +2810,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "yap"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "clap",
  "reqwest",
@@ -2829,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "yap-core"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -2860,7 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "yap-mac"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "block2",
  "dispatch2",
@@ -2880,7 +2880,7 @@ dependencies = [
 
 [[package]]
 name = "yap-mcp"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "serde_json",
  "tokio",
@@ -2890,7 +2890,7 @@ dependencies = [
 
 [[package]]
 name = "yap-server"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "axum",
  "futures-util",
