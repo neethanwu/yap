@@ -216,7 +216,7 @@ fn speak_tool() -> Value {
             "properties": {
                 "text": {
                     "type": "string",
-                    "description": "What to say, written for the ear. May use the markup your voice understands."
+                    "description": "What to say, the way you would say it out loud, not the way you would write it."
                 },
                 "kind": {
                     "type": "string",
@@ -225,7 +225,7 @@ fn speak_tool() -> Value {
                 },
                 "style": {
                     "type": "string",
-                    "description": "Optional tone for the whole line, e.g. \"calm\". Only some voices use it."
+                    "description": "Optional tone for the whole line, e.g. \"calm\". Rarely needed; only some voices use it."
                 },
                 "replaces": {
                     "type": "string",

@@ -116,7 +116,7 @@ pub struct Changed {
     pub provider: bool,
 }
 
-pub const SPEEDS: [f32; 4] = [0.9, 1.0, 1.1, 1.25];
+pub const SPEEDS: [f32; 6] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

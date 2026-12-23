@@ -8,7 +8,9 @@ use super::{
 };
 use crate::audio::AudioFormat;
 use crate::error::{Error, Result};
+use crate::pace;
 use crate::settings::ProviderId;
+use crate::skill::{Markup, direction};
 
 const NAME: &str = "ElevenLabs";
 const SAMPLE_RATE: u32 = 24000;
@@ -27,23 +29,18 @@ pub async fn synthesize(s: &Services, req: &SpeechRequest<'_>) -> Result<AudioRe
         s.endpoints.elevenlabs, req.choice.voice
     );
     // Models that read audio tags take the line's style as a leading tag.
-    let tagged;
-    let text = match req.style {
-        Some(style)
-            if crate::skill::Markup::for_model(ProviderId::Elevenlabs, model)
-                == crate::skill::Markup::ElevenTags =>
-        {
-            tagged = format!("[{}] {}", style.trim(), req.text);
-            tagged.as_str()
-        }
-        _ => req.text,
+    let markup = Markup::for_model(ProviderId::Elevenlabs, model);
+    let text = match direction(markup, req.text, req.style) {
+        Some(style) => format!("[{style}] {}", req.text),
+        None => req.text.to_string(),
     };
-    let body = json!({
-        "text": text,
-        "model_id": model,
-        // ElevenLabs accepts 0.7–1.2.
-        "voice_settings": { "speed": req.speed.clamp(0.7, 1.2) },
-    });
+    // The v4 models take a speed and ignore it; the others accept 0.7–1.2.
+    let range = (!model.starts_with("eleven_v4")).then_some((0.7, 1.2));
+    let (speed, speed_left) = pace::split(req.speed, range);
+    let mut body = json!({ "text": text, "model_id": model });
+    if let Some(speed) = speed {
+        body["voice_settings"] = json!({ "speed": speed });
+    }
     let res = send(
         NAME,
         s.client
@@ -59,6 +56,7 @@ pub async fn synthesize(s: &Services, req: &SpeechRequest<'_>) -> Result<AudioRe
             channels: 1,
         },
         body: byte_stream(res),
+        speed_left,
     })
 }
 

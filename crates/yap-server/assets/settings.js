@@ -166,7 +166,7 @@ const OFTEN = [
   ["quiet", "Quiet", "Mostly when it needs you", [[50, 10]]],
 ];
 
-const SPEEDS = [0.9, 1, 1.1, 1.25];
+const SPEEDS = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
 const TRY_LINE = "Done. The tests pass, and I left one question in the PR.";
 
 // ---- State -----------------------------------------------------------------------------
@@ -557,7 +557,7 @@ const renderVoice = keepFocus(function () {
             key: "card-speed",
             class: "chip tune",
             label: "Speed",
-            items: SPEEDS.map((sp) => ({ value: sp, label: speedLabel(sp), note: sp === 1 ? "As recorded" : null })),
+            items: SPEEDS.map((sp) => ({ value: sp, label: speedLabel(sp), note: sp === 1 ? "Natural" : null })),
             value: state.speed,
             onPick: (speed) => change({ speed }),
           }, h("span", { class: "what" }, "Speed"), speedLabel(state.speed), icon.chevron()),

@@ -7,6 +7,9 @@ use super::{
 };
 use crate::audio::AudioFormat;
 use crate::error::{Error, Result};
+use crate::pace;
+use crate::settings::ProviderId;
+use crate::skill::{Markup, direction};
 
 const NAME: &str = "Fish Audio";
 
@@ -17,16 +20,18 @@ pub async fn synthesize(s: &Services, req: &SpeechRequest<'_>) -> Result<AudioRe
         &req.choice.model
     };
     // Fish reads a bracketed direction at the start as the delivery for the line.
-    let text = match req.style.map(str::trim).filter(|s| !s.is_empty()) {
+    let markup = Markup::for_model(ProviderId::Fish, model);
+    let text = match direction(markup, req.text, req.style) {
         Some(style) => format!("[{style}] {}", req.text),
         None => req.text.to_string(),
     };
+    let (speed, speed_left) = pace::split(req.speed, Some((0.5, 2.0)));
     let mut body = json!({
         "text": text,
         "format": "mp3",
         "mp3_bitrate": 128,
         "latency": "low",
-        "prosody": { "speed": req.speed },
+        "prosody": { "speed": speed },
     });
     if !req.choice.voice.is_empty() {
         body["reference_id"] = json!(req.choice.voice);
@@ -43,6 +48,7 @@ pub async fn synthesize(s: &Services, req: &SpeechRequest<'_>) -> Result<AudioRe
     Ok(AudioResponse {
         format: AudioFormat::Mp3,
         body: byte_stream(res),
+        speed_left,
     })
 }
 
