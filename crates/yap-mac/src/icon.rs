@@ -1,5 +1,8 @@
 //! The menu bar icon: the speaking ball, drawn as template images so macOS tints it for
 //! light and dark menu bars.
+//!
+//! Fade shapes with `opacity`, never `fill-opacity`: on macOS 27.2, NSImage draws a shape
+//! with `fill-opacity` at full strength.
 
 const BALL: &str = "M37.3 32.0C37.3 23.1 30.1 16.0 21.3 16.0C12.5 16.0 5.3 23.1 5.3 32.0C5.3 40.8 12.5 48.0 21.3 48.0C30.1 48.0 37.3 40.8 37.3 32.0ZM28.0 29.1C28.7 28.2 29.9 27.9 31.0 28.3C32.0 28.7 32.7 29.8 32.7 30.9C32.6 35.1 30.3 39.0 26.6 41.1C22.9 43.3 18.4 43.3 14.7 41.3C13.7 40.8 13.1 39.7 13.3 38.5C13.5 37.4 14.3 36.5 15.4 36.3C20.3 35.4 24.7 32.8 28.0 29.1Z";
 const ARC1: &str = "M44.4 45.5C49.3 37.1 49.3 26.8 44.4 18.4C43.6 17.0 41.7 16.5 40.3 17.4C38.8 18.2 38.3 20.0 39.2 21.5C43.0 27.9 43.0 36.0 39.2 42.4C38.3 43.9 38.8 45.7 40.3 46.6C41.7 47.4 43.6 46.9 44.4 45.5Z";
@@ -53,7 +56,7 @@ pub fn speaking(frame: usize) -> Svg {
     svg(
         56.0,
         &format!(
-            r#"<path d="{BALL}"/><path d="{ARC1}" fill-opacity="{a1:.2}"/><path d="{ARC2}" fill-opacity="{a2:.2}"/>"#
+            r#"<path d="{BALL}"/><path d="{ARC1}" opacity="{a1:.2}"/><path d="{ARC2}" opacity="{a2:.2}"/>"#
         ),
     )
 }
@@ -63,7 +66,7 @@ pub fn off() -> Svg {
     svg(
         56.0,
         &format!(
-            r#"<path d="{BALL}" fill-opacity="0.35"/><path d="M42 20L56 44" stroke="black" stroke-width="3" stroke-linecap="round"/>"#
+            r#"<path d="{BALL}" opacity="0.35"/><path d="M42 20L56 44" stroke="black" stroke-width="3" stroke-linecap="round"/>"#
         ),
     )
 }

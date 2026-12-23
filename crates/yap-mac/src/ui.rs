@@ -906,3 +906,37 @@ fn expanded_interface(item: &NSStatusItem, target: &Target) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use objc2_app_kit::NSBitmapImageRep;
+
+    use super::*;
+
+    /// How strongly macOS draws an icon at a point given in its view box, 0 to 1.
+    fn ink(svg: icon::Svg, x: f64, y: f64) -> f64 {
+        let img = image(svg);
+        let size = img.size();
+        let data = img.TIFFRepresentation().expect("the icon draws");
+        let bitmap = NSBitmapImageRep::imageRepWithData(&data).expect("a bitmap");
+        let scale = bitmap.pixelsWide() as f64 / size.width * icon::points(1.0);
+        bitmap
+            .colorAtX_y(((x - 4.0) * scale) as isize, ((y - 14.0) * scale) as isize)
+            .expect("a pixel inside the icon")
+            .alphaComponent()
+    }
+
+    #[test]
+    fn the_arcs_breathe_as_macos_draws_them() {
+        for (arc, x, low, high) in [("inner", 45.5, 0.45, 0.8), ("outer", 56.5, 0.3, 0.38)] {
+            let inks: Vec<f64> = (0..icon::FRAMES)
+                .map(|f| ink(icon::speaking(f), x, 32.0))
+                .collect();
+            let min = inks.iter().copied().fold(1.0, f64::min);
+            let max = inks.iter().copied().fold(0.0, f64::max);
+            assert!(min < low && max > high, "{arc} arc: {inks:.2?}");
+        }
+        assert!(ink(icon::ready(), 21.0, 24.0) > 0.9);
+        assert!(ink(icon::off(), 21.0, 24.0) < 0.5, "sound off is dimmed");
+    }
+}
