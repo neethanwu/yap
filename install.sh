@@ -4,8 +4,8 @@
 #   curl -fsSL https://releases.neethanwu.com/yap/install.sh | sh
 #
 # Downloads the latest yap.app, checks it (checksum, Apple notarization, Hallidai's
-# team ID), puts it in Applications, puts the `yap` command on your PATH, connects
-# your agents the first time, and opens yap.
+# team ID), puts it in Applications, puts the `yap` command on your PATH and
+# opens yap. You choose which agents to connect in Settings → Agents.
 #
 # Run it again any time to reinstall or update; your keys, settings and agents stay.
 set -eu
@@ -97,13 +97,6 @@ if [ -f "$old" ] && [ ! -L "$old" ]; then
   ln -sf "$exe" "$old"
 fi
 
-# 5. The first time, connect every agent on this Mac. Later runs leave that alone:
-# agents turned off in settings stay off.
-if [ "$first_time" = 1 ]; then
-  bold "Connecting your agents"
-  "$exe" connect all 2>&1 | sed 's/^/  /'
-fi
-
 if [ "$open_app" = 1 ]; then
   open "$dest"
 fi
@@ -111,8 +104,9 @@ fi
 echo
 bold "yap $version is ready."
 if [ "$first_time" = 1 ]; then
-  say "Look for yap in the menu bar: add a speech service key and pick a voice."
-  say "Agent sessions that are already open need a restart to get their voice."
+  say "Open yap's settings from the menu bar to add a speech service key and pick a voice."
+  say "In Settings → Agents, turn on only the agents you want to connect."
+  say "Restart any open sessions for those agents."
 else
   say "Your keys, settings and agents are as you left them."
 fi
