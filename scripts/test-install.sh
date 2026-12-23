@@ -60,22 +60,37 @@ check_install() {
   rm -rf "$root/before"
   test -x "$bin/yap"
   test "$(readlink "$bin/yap")" = "$apps/yap.app/Contents/MacOS/yap"
-  grep -Fq "$2" "$root/output" || { cat "$root/output"; exit 1; }
+  if [ "$2" = first ]; then
+    grep -Fq "First install. The yap command is at $bin/yap" "$root/output"
+    grep -Fq "Settings → Agents" "$root/output"
+  else
+    if grep -Fq "First install" "$root/output"; then
+      echo "Unexpected invitation to connect on reinstall" >&2
+      exit 1
+    fi
+    grep -Fq "Your keys, settings and agents are as you left them." "$root/output"
+  fi
 }
 
 echo 'model = "my-model"' > "$home/.codex/config.toml"
 echo 'Keep my instructions.' > "$home/.codex/AGENTS.md"
 echo '{"mcpServers":{"other":{"command":"other"}}}' > "$home/.claude.json"
-check_install "first install with two agents off" "Settings → Agents"
+check_install "first install with two agents off" first
 
 # Codex already has yap, Claude Code is still off.
 printf '\n[mcp_servers.yap]\ncommand = "%s/yap"\nargs = ["mcp"]\n' "$bin" >> "$home/.codex/config.toml"
-kept="Your keys, settings and agents are as you left them."
-check_install "existing app without settings" "$kept"
+rm "$bin/yap"
+check_install "existing app without settings or CLI" existing
 rm -rf "$apps/yap.app"
-check_install "existing connection without app or settings" "Settings → Agents"
+check_install "surviving CLI link without app or settings" existing
 mkdir -p "$home/.yap"
 echo 'sound = false' > "$home/.yap/settings.toml"
-check_install "update with existing settings" "$kept"
-rm -rf "$apps/yap.app"
-check_install "reinstall with settings but no app" "$kept"
+check_install "update with existing settings" existing
+rm -rf "$apps/yap.app" "$bin/yap"
+check_install "reinstall with settings alone" existing
+rm -rf "$apps/yap.app" "$bin/yap" "$home/.yap/settings.toml"
+echo '{}' > "$home/.yap/config.json"
+check_install "prototype config without app or CLI" existing
+rm -rf "$apps/yap.app" "$bin/yap" "$home/.yap/config.json"
+# Only the agent can see this surviving connection via 'yap agents'.
+check_install "agent config alone survives a fresh install" first

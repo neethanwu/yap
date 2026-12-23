@@ -5,7 +5,7 @@
 #
 # Downloads the latest yap.app, checks it (checksum, Apple notarization, Hallidai's
 # team ID), puts it in Applications, puts the `yap` command on your PATH and
-# opens yap. You choose which agents to connect in Settings → Agents.
+# opens yap. An agent following the README can then connect itself.
 #
 # Run it again any time to reinstall or update; your keys, settings and agents stay.
 set -eu
@@ -58,8 +58,12 @@ if [ -z "$apps" ]; then
 fi
 mkdir -p "$apps"
 dest="$apps/yap.app"
+yap_home=${YAP_HOME:-$HOME/.yap}
 first_time=1
-{ [ -d "$dest" ] || [ -f "${YAP_HOME:-$HOME/.yap}/settings.toml" ]; } && first_time=0
+# The README asks the installing agent to connect itself only on a first install.
+if [ -d "$dest" ] || [ -f "$yap_home/settings.toml" ] || [ -f "$yap_home/config.json" ]; then
+  first_time=0
+fi
 
 # Stage next to the old copy, then swap, so a failure never leaves yap half-replaced.
 # A running yap keeps going until the new one starts and takes over.
@@ -76,6 +80,8 @@ if [ -z "$bin_dir" ]; then
   if [ -w /usr/local/bin ]; then bin_dir=/usr/local/bin; else bin_dir="$HOME/.local/bin"; fi
 fi
 mkdir -p "$bin_dir"
+# The app may have been deleted while its command is still on PATH.
+if [ -L "$bin_dir/yap" ] || [ -f "$bin_dir/yap" ]; then first_time=0; fi
 ln -sf "$exe" "$bin_dir/yap"
 case ":$PATH:" in
   *":$bin_dir:"*) ;;
@@ -93,6 +99,7 @@ esac
 # back then keep a voice, and stop its old background server.
 old="$HOME/.yap/bin/yap"
 if [ -f "$old" ] && [ ! -L "$old" ]; then
+  first_time=0
   pkill -f "$old serve" 2>/dev/null || true
   ln -sf "$exe" "$old"
 fi
@@ -104,8 +111,9 @@ fi
 echo
 bold "yap $version is ready."
 if [ "$first_time" = 1 ]; then
+  say "First install. The yap command is at $bin_dir/yap"
   say "Open yap's settings from the menu bar to add a speech service key and pick a voice."
-  say "In Settings → Agents, turn on only the agents you want to connect."
+  say "Use Settings → Agents to choose which agents can speak."
   say "Restart any open sessions for those agents."
 else
   say "Your keys, settings and agents are as you left them."
