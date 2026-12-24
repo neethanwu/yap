@@ -50,7 +50,7 @@ function render(s) {
     open.href = "yap://settings?at=key";
   } else if (!on) {
     open.textContent = "Turn on agents";
-    open.href = "yap://settings";
+    open.href = "yap://settings?at=agents";
   } else {
     open.textContent = "Pick a voice";
     open.href = "yap://settings?at=voices";

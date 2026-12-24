@@ -35,12 +35,12 @@ It works with Claude Code, Codex, the Claude app, Grok Build (formerly Cursor), 
 
 ## Install
 
-Paste this to your agent, and it installs yap for you:
+Paste this to your agent, and it installs yap and connects itself:
 
 ```text
 Install yap on this Mac so you can talk to me out loud. Run this outside your sandbox, if you have one:
 curl -fsSL https://releases.neethanwu.com/yap/install.sh | sh
-Then tell me which agents it connected, and remind me to add a speech service key in yap's settings myself (never ask me for the key here) and to start a new session to hear you. Source: https://github.com/neethanwu/yap
+If it says how to connect yourself, do that too, for yourself only. Then remind me to add a speech service key in yap's settings myself (never ask me for the key here), to turn on any other agents I use there, and to start a new session to hear you. Source: https://github.com/neethanwu/yap
 ```
 
 Or run it in a terminal:
@@ -49,7 +49,7 @@ Or run it in a terminal:
 curl -fsSL https://releases.neethanwu.com/yap/install.sh | sh
 ```
 
-The installer checks the download's signature, puts yap in Applications and `yap` on your PATH, connects the agents it finds, and opens yap. Add a key for a speech service and pick a voice. New agent sessions can speak right away. Sessions that were already open need a restart.
+The installer checks the download's signature, puts yap in Applications and `yap` on your PATH, and opens yap. A short checklist under its menu bar icon takes you to settings, where you add a key for a speech service, pick a voice, and turn on the agents you use. New agent sessions can speak right away. Sessions that were already open need a restart.
 
 Requires macOS 14.4 or later. yap updates itself in the background and installs an update only while nothing is being said.
 
@@ -69,7 +69,7 @@ Keys are kept in your login keychain.
 
 ## Your agents
 
-Turn any agent on or off in settings. Off removes only what yap added.
+Turn any agent on or off in **Settings → Agents**. Off removes only what yap added. From a terminal, run `yap agents` to see agent IDs and connection status, then `yap connect <agent>` for each agent you choose (for example, `yap connect codex`).
 
 <p align="center">
   <img src=".github/readme/agents.jpg" width="600" alt="The Agents list in yap's settings, with Claude Code, Codex and Antigravity ready and Grok Build off.">

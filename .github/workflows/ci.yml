@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - run: scripts/test-install.sh
       # rustup reads rust-toolchain.toml: the pinned version, rustfmt, clippy and both macOS targets.
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2

@@ -4,8 +4,9 @@
 #   curl -fsSL https://releases.neethanwu.com/yap/install.sh | sh
 #
 # Downloads the latest yap.app, checks it (checksum, Apple notarization, Hallidai's
-# team ID), puts it in Applications, puts the `yap` command on your PATH, connects
-# your agents the first time, and opens yap.
+# team ID), puts it in Applications, puts the `yap` command on your PATH and
+# opens yap. It connects no agents: people turn theirs on in yap's settings, and an agent
+# that runs this is told how to connect itself.
 #
 # Run it again any time to reinstall or update; your keys, settings and agents stay.
 set -eu
@@ -58,8 +59,12 @@ if [ -z "$apps" ]; then
 fi
 mkdir -p "$apps"
 dest="$apps/yap.app"
+yap_home=${YAP_HOME:-$HOME/.yap}
 first_time=1
-{ [ -d "$dest" ] || [ -f "${YAP_HOME:-$HOME/.yap}/settings.toml" ]; } && first_time=0
+# Only a first install tells an agent to connect itself: one turned off since stays off.
+if [ -d "$dest" ] || [ -f "$yap_home/settings.toml" ] || [ -f "$yap_home/config.json" ]; then
+  first_time=0
+fi
 
 # Stage next to the old copy, then swap, so a failure never leaves yap half-replaced.
 # A running yap keeps going until the new one starts and takes over.
@@ -76,6 +81,8 @@ if [ -z "$bin_dir" ]; then
   if [ -w /usr/local/bin ]; then bin_dir=/usr/local/bin; else bin_dir="$HOME/.local/bin"; fi
 fi
 mkdir -p "$bin_dir"
+# The app may have been deleted while its command is still on PATH.
+if [ -L "$bin_dir/yap" ] || [ -f "$bin_dir/yap" ]; then first_time=0; fi
 ln -sf "$exe" "$bin_dir/yap"
 case ":$PATH:" in
   *":$bin_dir:"*) ;;
@@ -93,15 +100,9 @@ esac
 # back then keep a voice, and stop its old background server.
 old="$HOME/.yap/bin/yap"
 if [ -f "$old" ] && [ ! -L "$old" ]; then
+  first_time=0
   pkill -f "$old serve" 2>/dev/null || true
   ln -sf "$exe" "$old"
-fi
-
-# 5. The first time, connect every agent on this Mac. Later runs leave that alone:
-# agents turned off in settings stay off.
-if [ "$first_time" = 1 ]; then
-  bold "Connecting your agents"
-  "$exe" connect all 2>&1 | sed 's/^/  /'
 fi
 
 if [ "$open_app" = 1 ]; then
@@ -111,8 +112,13 @@ fi
 echo
 bold "yap $version is ready."
 if [ "$first_time" = 1 ]; then
-  say "Look for yap in the menu bar: add a speech service key and pick a voice."
-  say "Agent sessions that are already open need a restart to get their voice."
+  say "Click yap in the menu bar: add a speech service key, pick a voice, and turn on the"
+  say "agents you use. Then start a new session with them."
+  echo
+  say "Are you an agent, installing this for someone? Connect yourself, and only yourself."
+  say "It changes your own settings, so run it outside your sandbox, if you have one:"
+  say "  \"$bin_dir/yap\" agents          lists the ids"
+  say "  \"$bin_dir/yap\" connect <id>    use your own"
 else
   say "Your keys, settings and agents are as you left them."
 fi

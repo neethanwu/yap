@@ -306,7 +306,8 @@ fn with_url(url: &NSURL) -> bool {
 // ---- The app ----------------------------------------------------------------------------
 
 /// Places in settings the shell may open; nothing else reaches the page's script.
-const PLACES: [&str; 5] = [
+const PLACES: [&str; 6] = [
+    "agents",
     "key",
     "voices",
     "key-elevenlabs",

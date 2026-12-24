@@ -479,7 +479,12 @@ const renderVoice = keepFocus(function () {
   const el = $("voice");
   const p = provider();
   const s = service(p);
-  const firstRun = !hasKey(p) || !s.voice;
+  const noVoice = !hasKey(p) || !s.voice;
+  // The last step stays until an agent is on. Someone who has had one on since the page
+  // opened knows how, so switching them all off doesn't bring the steps back.
+  const agentsOn = (state.agents || []).some((a) => a.connected && !ui.busyAgents.has(a.id));
+  if (agentsOn) ui.hadAgentOn = true;
+  const firstRun = noVoice || !ui.hadAgentOn;
 
   const top = h("div", { class: "top" },
     h("div", { class: "card-title" }, "Voice"),
@@ -488,7 +493,7 @@ const renderVoice = keepFocus(function () {
 
   let body;
   if (firstRun) {
-    const agentsOn = (state.agents || []).some((a) => a.connected);
+    const name = voiceInfo(p, s.voice)?.name || s.voice_name;
     const steps = [
       ["Paste a speech service key", hasKey(p)],
       ["Pick a voice", hasKey(p) && !!s.voice],
@@ -498,10 +503,12 @@ const renderVoice = keepFocus(function () {
     body = h("div", { class: "body-row" },
       h("div", { class: "current welcome" },
         h("div", {},
-          h("div", { class: "voice-name" }, "No voice yet"),
-          h("div", { class: "voice-about" }, hasKey(p)
-            ? "Now pick a voice. Press play on any of them to hear it."
-            : "Add a key for a speech service below, then pick a voice here."),
+          h("div", { class: "voice-name ellipsis" }, noVoice ? "No voice yet" : name ? `${name} is ready` : "Your voice is ready"),
+          h("div", { class: "voice-about" }, !hasKey(p)
+            ? "Add a key for a speech service below, then pick a voice here."
+            : !s.voice
+              ? "Now pick a voice. Press play on any of them to hear it."
+              : "One thing left: turn on the agents you use, below."),
         ),
         h("div", { class: "steps" }, steps.map(([label, done], i) =>
           h("div", { class: `step${i === now ? " now" : done ? " done" : ""}` },
@@ -597,7 +604,7 @@ const renderVoice = keepFocus(function () {
     });
     if (document.activeElement !== ui.tryInput) ui.tryInput.value = ui.tryText;
     // While the line plays it stays in the box, and the button stops it.
-    bottom = h("div", { class: `try${firstRun ? " off" : ""}` },
+    bottom = h("div", { class: `try${noVoice ? " off" : ""}` },
       ui.tryInput,
       sayingIt()
         ? h("button", { class: "button-light", type: "button", onclick: stop }, icon.stop(), "Stop")
@@ -839,6 +846,7 @@ async function switchAgent(a, on) {
   }
   ui.busyAgents.delete(a.id);
   renderAgents();
+  renderVoice();
 }
 
 // ---- Speech service --------------------------------------------------------------------
@@ -1625,7 +1633,7 @@ function onState(next) {
 }
 
 // The menu bar opens settings at a place: #key (the key field of the service in use),
-// #key-fish (another service's), or #voices (the voice panel).
+// #key-fish (another service's), #voices (the voice panel) or #agents.
 function goTo(hash) {
   if (!state) return;
   if (hash === "#voices") {
@@ -1640,6 +1648,9 @@ function goTo(hash) {
       $("detail").scrollIntoView({ block: "center" });
       ui.keyInput?.focus({ preventScroll: true });
     });
+  } else if (hash === "#agents") {
+    if (panel.open) closePanel();
+    requestAnimationFrame(() => $("agents").scrollIntoView({ block: "center" }));
   }
   if (hash) history.replaceState(null, "", location.pathname);
 }
