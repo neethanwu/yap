@@ -36,9 +36,9 @@ impl From<String> for Refusal {
 pub trait Backend {
     /// The skill for the settings in force now.
     fn skill(&self) -> impl Future<Output = String> + Send;
-    /// The skill's "Your voice" section for the settings in force now: what markup the
-    /// voice reads and whether style works.
-    fn voice(&self) -> impl Future<Output = String> + Send;
+    /// What that skill tells the session, for yap to compare with later. It is only kept
+    /// and handed back.
+    fn known(&self) -> impl Future<Output = Value> + Send;
     /// POST `body` to the local yap server's `path` (starting yap if needed) and return
     /// its answer.
     fn post(&self, path: &str, body: Value) -> impl Future<Output = Result<Value, Refusal>> + Send;
@@ -146,15 +146,15 @@ pub async fn serve<B: Backend>(
 /// What one session remembers between messages. Never anything the agent said.
 struct State {
     agent: String,
-    /// The voice section the agent was last told about, to tell it again if it changes.
-    voice: Option<String>,
+    /// What yap has told this session, so it can tell it what changes later.
+    known: Value,
 }
 
 impl Default for State {
     fn default() -> Self {
         State {
             agent: "Agent".into(),
-            voice: None,
+            known: Value::Null,
         }
     }
 }
@@ -172,7 +172,7 @@ async fn handle<B: Backend>(
     let result = match method {
         "initialize" => {
             state.agent = display_name(params["clientInfo"]["name"].as_str().unwrap_or_default());
-            state.voice = Some(backend.voice().await);
+            state.known = backend.known().await;
             let asked = params["protocolVersion"].as_str().unwrap_or_default();
             let version = VERSIONS
                 .iter()
@@ -331,17 +331,16 @@ async fn call_speak<B: Backend>(
     body["style"] = json!(args["style"].as_str());
     body["kind"] = json!(kind);
     body["replaces"] = replaces;
+    body["known"] = state.known.clone();
     match backend.post("/api/say", body).await {
         Ok(said) => {
             let mut out = describe(&said);
-            // The skill told the agent what its voice reads when the session started; if the
-            // user has switched voice since, tags it learned could now be read out.
-            let voice = backend.voice().await;
-            if state.voice.as_ref().is_some_and(|v| *v != voice) {
-                out.push_str("\n\nYour voice changed since this session started. From now on: ");
-                out.push_str(&voice);
+            // Something it was told when the session started has changed since.
+            if let Some(news) = said["news"]["text"].as_str() {
+                out.push_str("\n\n");
+                out.push_str(news);
+                state.known = said["news"]["known"].clone();
             }
-            state.voice = Some(voice);
             tool_text(&out, false)
         }
         Err(r) => tool_text(&refused(&r), true),
@@ -571,28 +570,27 @@ mod tests {
         /// Every (path, body) posted.
         posted: Arc<Mutex<Vec<(String, Value)>>>,
         answer: Option<Value>,
-        /// The voice section, one per ask; the last one repeats.
-        voices: Vec<&'static str>,
-        voice_asks: Arc<Mutex<usize>>,
+        /// What the session knows after the news. The yap it talks to has none for it then.
+        news: Option<Value>,
     }
 
     impl Backend for Fake {
         async fn skill(&self) -> String {
             "# You have a voice now".into()
         }
-        async fn voice(&self) -> String {
-            let mut n = self.voice_asks.lock().unwrap();
-            let v = self
-                .voices
-                .get((*n).min(self.voices.len().saturating_sub(1)))
-                .copied()
-                .unwrap_or("Your voice reads plain text only.");
-            *n += 1;
-            v.to_string()
+        async fn known(&self) -> Value {
+            json!("old")
         }
         async fn post(&self, path: &str, body: Value) -> Result<Value, Refusal> {
+            let known = body["known"].clone();
             self.posted.lock().unwrap().push((path.to_string(), body));
-            self.answer.clone().ok_or_else(|| Refusal {
+            let mut answer = self.answer.clone();
+            if let (Some(a), Some(new)) = (&mut answer, &self.news)
+                && known != *new
+            {
+                a["news"] = json!({ "text": "Your voice changed.", "known": new });
+            }
+            answer.ok_or_else(|| Refusal {
                 message: "No ElevenLabs key yet. Add one in yap settings.".into(),
                 user_must_fix: true,
             })
@@ -786,37 +784,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_voice_change_mid_session_is_told_once() {
+    async fn news_is_passed_on_once() {
         let fake = Fake {
             answer: Some(json!({"status":"queued","id":7,"ahead":0})),
-            voices: vec!["Tags in brackets.", "Tags in brackets.", "Plain text only."],
+            news: Some(json!({"changes": 1})),
             ..Fake::default()
         };
-        let replies = talk(
-            fake,
-            &[
-                init(),
-                call("speak", json!({"text":"one"})),
-                call("speak", json!({"text":"two"})),
-                call("speak", json!({"text":"three"})),
-            ],
-        )
-        .await;
-        let text = |i: usize| {
-            replies[i]["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .to_string()
-        };
-        assert!(!text(1).contains("voice changed"), "{}", text(1));
-        assert!(
-            text(2).ends_with(
-                "Your voice changed since this session started. From now on: Plain text only."
-            ),
-            "{}",
-            text(2)
-        );
-        assert!(!text(3).contains("voice changed"), "{}", text(3));
+        let posted = fake.posted.clone();
+        let say = || call("speak", json!({"text":"hi"}));
+        let replies = talk(fake, &[init(), say(), say()]).await;
+        let text = |i: usize| replies[i]["result"]["content"][0]["text"].clone();
+        assert_eq!(text(1), "Line 7 is playing now.\n\nYour voice changed.");
+        assert_eq!(text(2), "Line 7 is playing now.");
+        let posted = posted.lock().unwrap();
+        assert_eq!(posted[0].1["known"], "old");
+        assert_eq!(posted[1].1["known"], json!({"changes": 1}));
     }
 
     #[test]

@@ -139,7 +139,7 @@ pub fn style_works(provider: ProviderId, model: &str) -> bool {
     }
 }
 
-fn how_often(h: HowOften) -> (&'static str, &'static str) {
+pub(crate) fn how_often(h: HowOften) -> (&'static str, &'static str) {
     match h {
         HowOften::Chatty => (
             "Chatty",
@@ -158,7 +158,8 @@ fn how_often(h: HowOften) -> (&'static str, &'static str) {
 }
 
 /// What the voice in use understands: its markup and whether `style` works. The last
-/// section of the skill, and what an agent is told again if the voice changes mid-session.
+/// section of the skill, and what an agent is told again if the voice changes mid-session
+/// (see `guide`).
 pub fn voice(settings: &Settings) -> String {
     let provider = settings.provider;
     let model = &settings.choice(provider).model;

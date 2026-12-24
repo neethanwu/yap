@@ -19,9 +19,9 @@ impl Backend for Local {
         yap_core::skill::skill(&settings)
     }
 
-    async fn voice(&self) -> String {
+    async fn known(&self) -> Value {
         let settings = Settings::load(&self.paths.settings()).unwrap_or_default();
-        yap_core::skill::voice(&settings)
+        json!(yap_core::guide::Known::now(&settings))
     }
 
     async fn post(&self, path: &str, body: Value) -> Result<Value, Refusal> {

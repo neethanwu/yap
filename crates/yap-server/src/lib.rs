@@ -21,6 +21,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_util::sync::CancellationToken;
 use yap_core::agents;
 use yap_core::catalog::{self, Catalog, Shelf};
+use yap_core::guide;
 use yap_core::keys::{self, KeyStore};
 use yap_core::paths::{HOST, Paths};
 use yap_core::providers::{Browse, Services, Sort, UseCase, Voice};
@@ -825,6 +826,9 @@ struct SayBody {
     interrupt: bool,
     #[serde(default)]
     wait: bool,
+    /// What the session has been told (`guide::Known`). Left as it came, so one we can't
+    /// read never costs the user a line.
+    known: Option<serde_json::Value>,
 }
 
 async fn say(State(app): State<App>, Json(b): Json<SayBody>) -> Response {
@@ -856,7 +860,25 @@ async fn say(State(app): State<App>, Json(b): Json<SayBody>) -> Response {
             Some(f) => Json(json!({ "status": "finished", "finished": f })).into_response(),
             None => error(StatusCode::SERVICE_UNAVAILABLE, "yap is shutting down"),
         },
-        said => Json(said).into_response(),
+        said => {
+            let mut answer = json!(said);
+            if let Some(news) = app.news(&said, b.known) {
+                answer["news"] = json!(news);
+            }
+            Json(answer).into_response()
+        }
+    }
+}
+
+impl Inner {
+    /// What changed since a session was told what it knows. Not while sound is off: the
+    /// agent isn't talking, and would forget it.
+    fn news(&self, said: &Said, known: Option<serde_json::Value>) -> Option<guide::News> {
+        if !matches!(said, Said::Queued { .. }) {
+            return None;
+        }
+        let known = serde_json::from_value(known?).ok()?;
+        guide::news(&self.settings().ok()?, &known)
     }
 }
 
@@ -1403,6 +1425,51 @@ mod tests {
             .body(Body::from("{}"))
             .unwrap();
         assert_eq!(call(app(&dir), req).await.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn a_session_hears_what_changed_with_its_next_line() {
+        let dir = tempfile::tempdir().unwrap();
+        FileKeys::new(dir.path().join("keys.toml"))
+            .set(ProviderId::Elevenlabs, "k")
+            .unwrap();
+        // Nothing answers here, so the lines fail in the background.
+        let nowhere = || {
+            Services::new(Endpoints {
+                elevenlabs: "http://127.0.0.1:1".into(),
+                ..Endpoints::default()
+            })
+        };
+        let say = async |body: serde_json::Value| {
+            let req = send("POST", "/api/say", &body.to_string());
+            let (s, answer) = call(app_with(&dir, nowhere()), req).await;
+            assert_eq!(s, StatusCode::OK, "{answer}");
+            assert_eq!(answer["status"], "queued");
+            answer
+        };
+        let save = |s: &Settings| s.save(&dir.path().join("settings.toml")).unwrap();
+        let mut settings = Settings {
+            elevenlabs: VoiceChoice::new("eleven_v4_turbo", "x"),
+            ..Settings::default()
+        };
+        save(&settings);
+        let known = json!(guide::Known::now(&settings));
+
+        let a = say(json!({"text": "hi", "known": known})).await;
+        assert!(a.get("news").is_none(), "{a}");
+
+        settings.elevenlabs = VoiceChoice::new("eleven_flash_v2_5", "x");
+        save(&settings);
+        let a = say(json!({"text": "hi", "known": known})).await;
+        let text = a["news"]["text"].as_str().unwrap();
+        assert!(text.starts_with("Your voice changed"), "{text}");
+        let a = say(json!({"text": "hi", "known": a["news"]["known"]})).await;
+        assert!(a.get("news").is_none(), "{a}");
+
+        // `yap mcp` from before this, and one we can't read, still get their line said.
+        for body in [json!({"text": "hi"}), json!({"text": "hi", "known": "?"})] {
+            assert!(say(body).await.get("news").is_none());
+        }
     }
 
     #[tokio::test]
