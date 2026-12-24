@@ -16,14 +16,17 @@ use serde::{Deserialize, Serialize};
 use crate::settings::{HowOften, Settings};
 use crate::skill::{self, Markup};
 
-/// Goes up by one when the skill changes how agents talk, not for a typo or a nicer
-/// sentence: every open session that speaks reads the skill again, about 1000 tokens.
-const EDITION: u32 = 1;
+/// Changes to how the skill tells agents to talk, oldest first: the heading of the section
+/// each one is in, so an agent knows where to look. Not for a typo or a nicer sentence:
+/// every open session that speaks reads the skill again, about 1000 tokens. Sessions
+/// remember how many they have seen, so never remove one.
+const CHANGES: &[&str] = &[];
 
 /// What a session has been told so far. Never anything the agent said.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Known {
-    edition: u32,
+    /// How many of `CHANGES`.
+    changes: usize,
     how_often: HowOften,
     /// What the voice can do, not which voice it is.
     voice: String,
@@ -32,12 +35,16 @@ pub struct Known {
 impl Known {
     /// What the skill tells a session that starts now.
     pub fn now(settings: &Settings) -> Self {
+        Self::after(settings, CHANGES)
+    }
+
+    fn after(settings: &Settings, changes: &[&str]) -> Self {
         let provider = settings.provider;
         let model = &settings.choice(provider).model;
         let markup = Markup::for_model(provider, model);
         let style = skill::style_works(provider, model);
         Self {
-            edition: EDITION,
+            changes: changes.len(),
             how_often: settings.how_often,
             voice: format!("{markup:?}{}", if style { "+style" } else { "" }),
         }
@@ -53,15 +60,26 @@ pub struct News {
 
 /// What changed since a session was told `known`; usually nothing.
 pub fn news(settings: &Settings, known: &Known) -> Option<News> {
-    let now = Known::now(settings);
+    news_since(settings, known, CHANGES)
+}
+
+fn news_since(settings: &Settings, known: &Known, changes: &[&str]) -> Option<News> {
+    let now = Known::after(settings, changes);
     let mut out: Vec<String> = Vec::new();
-    // A newer `yap mcp` than this yap has nothing to learn from it.
-    if known.edition < now.edition {
-        out.push(
-            "yap was updated since this session started, and its guide changed. The yap skill \
-             has the new version."
-                .into(),
-        );
+    // None for a `yap mcp` newer than this yap.
+    let mut parts: Vec<String> = Vec::new();
+    for heading in changes.iter().skip(known.changes) {
+        let part = format!("\"{heading}\"");
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    if !parts.is_empty() {
+        out.push(format!(
+            "yap was updated since this session started, and this part of its guide changed: \
+             {}. The yap skill has the new version.",
+            parts.join(", ")
+        ));
     }
     if known.how_often != now.how_often {
         let (name, _) = skill::how_often(settings.how_often);
@@ -94,20 +112,31 @@ mod tests {
     }
 
     #[test]
-    fn a_new_edition_is_told_once() {
+    fn a_change_is_told_once_and_says_where() {
         let s = Settings::default();
-        let old = Known {
-            edition: EDITION - 1,
-            ..Known::now(&s)
-        };
-        let n = news(&s, &old).unwrap();
-        assert!(n.text.contains("The yap skill has"), "{}", n.text);
-        assert_eq!(news(&s, &n.known), None);
-        let newer = Known {
-            edition: EDITION + 1,
-            ..Known::now(&s)
-        };
-        assert_eq!(news(&s, &newer), None);
+        let old = Known::after(&s, &[]);
+        let changes = &["Talking well", "Your voice", "Talking well"];
+        let n = news_since(&s, &old, changes).unwrap();
+        assert_eq!(
+            n.text,
+            "yap was updated since this session started, and this part of its guide changed: \
+             \"Talking well\", \"Your voice\". The yap skill has the new version."
+        );
+        assert_eq!(news_since(&s, &n.known, changes), None);
+        // Only what came after the ones already told.
+        let first = Known::after(&s, &changes[..1]);
+        let text = news_since(&s, &first, &changes[..2]).unwrap().text;
+        assert!(text.contains("changed: \"Your voice\"."), "{text}");
+        // A session newer than this yap has nothing to learn from it.
+        assert_eq!(news_since(&s, &n.known, &[]), None);
+    }
+
+    #[test]
+    fn every_change_names_a_section_of_the_skill() {
+        let skill = skill::skill(&Settings::default());
+        for heading in CHANGES.iter().chain(&["Talking well", "Your voice"]) {
+            assert!(skill.contains(&format!("\n## {heading}\n")), "{heading}");
+        }
     }
 
     #[test]
