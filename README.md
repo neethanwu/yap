@@ -49,7 +49,7 @@ Or run it in a terminal:
 curl -fsSL https://releases.neethanwu.com/yap/install.sh | sh
 ```
 
-The installer checks the download's signature, puts yap in Applications and `yap` on your PATH, and opens yap. From there, yap's settings walk you through it: add a key for a speech service, pick a voice, and turn on the agents you use. New agent sessions can speak right away. Sessions that were already open need a restart.
+The installer checks the download's signature, puts yap in Applications and `yap` on your PATH, and opens yap. A short checklist under its menu bar icon takes you to settings, where you add a key for a speech service, pick a voice, and turn on the agents you use. New agent sessions can speak right away. Sessions that were already open need a restart.
 
 Requires macOS 14.4 or later. yap updates itself in the background and installs an update only while nothing is being said.
 
