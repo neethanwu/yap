@@ -35,30 +35,21 @@ It works with Claude Code, Codex, the Claude app, Grok Build (formerly Cursor), 
 
 ## Install
 
-Paste this to your agent to install yap and let **only that agent** connect itself on a fresh install:
+Paste this to your agent, and it installs yap and connects itself:
 
 ```text
 Install yap on this Mac so you can talk to me out loud. Run this outside your sandbox, if you have one:
 curl -fsSL https://releases.neethanwu.com/yap/install.sh | sh
-
-If the installer reports "First install", use the printed yap path to run `yap agents`.
-If your own entry is Off and no agent is Ready, connect only yourself with `yap connect <your-id>` using your ID from the first column. Verify with `yap agents`.
-On updates, reinstalls, errors or any doubt about your identity, leave all connections alone.
-
-Tell me what you connected and how to choose other agents in Settings → Agents. Remind me to add a speech service key in yap's settings myself (never ask me for it here) and start a new session. Source: https://github.com/neethanwu/yap
+If it says how to connect yourself, do that too, for yourself only. Then remind me to add a speech service key in yap's settings myself (never ask me for the key here), to turn on any other agents I use there, and to start a new session to hear you. Source: https://github.com/neethanwu/yap
 ```
 
-Or install from a terminal and choose all connections yourself:
+Or run it in a terminal:
 
 ```sh
 curl -fsSL https://releases.neethanwu.com/yap/install.sh | sh
 ```
 
-The installer checks the download's signature, puts yap in Applications and `yap` on your PATH, and opens yap. Running it alone leaves all agent connections untouched. Reinstalling or updating keeps your settings.
-
-1. Open yap's settings from the menu bar, add a speech service key and pick a voice.
-2. Under **Agents**, turn on any agents you want to use that aren't already **Ready**.
-3. Start a new session with each agent you just connected.
+The installer checks the download's signature, puts yap in Applications and `yap` on your PATH, and opens yap. From there, yap's settings walk you through it: add a key for a speech service, pick a voice, and turn on the agents you use. New agent sessions can speak right away. Sessions that were already open need a restart.
 
 Requires macOS 14.4 or later. yap updates itself in the background and installs an update only while nothing is being said.
 

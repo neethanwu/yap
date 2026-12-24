@@ -5,7 +5,8 @@
 #
 # Downloads the latest yap.app, checks it (checksum, Apple notarization, Hallidai's
 # team ID), puts it in Applications, puts the `yap` command on your PATH and
-# opens yap. An agent following the README can then connect itself.
+# opens yap. It connects no agents: people turn theirs on in yap's settings, and an agent
+# that runs this is told how to connect itself.
 #
 # Run it again any time to reinstall or update; your keys, settings and agents stay.
 set -eu
@@ -60,7 +61,7 @@ mkdir -p "$apps"
 dest="$apps/yap.app"
 yap_home=${YAP_HOME:-$HOME/.yap}
 first_time=1
-# The README asks the installing agent to connect itself only on a first install.
+# Only a first install tells an agent to connect itself: one turned off since stays off.
 if [ -d "$dest" ] || [ -f "$yap_home/settings.toml" ] || [ -f "$yap_home/config.json" ]; then
   first_time=0
 fi
@@ -111,10 +112,13 @@ fi
 echo
 bold "yap $version is ready."
 if [ "$first_time" = 1 ]; then
-  say "First install. The yap command is at $bin_dir/yap"
-  say "Open yap's settings from the menu bar to add a speech service key and pick a voice."
-  say "Use Settings → Agents to choose which agents can speak."
-  say "Restart any open sessions for those agents."
+  say "Click yap in the menu bar: add a speech service key, pick a voice, and turn on the"
+  say "agents you use. Then start a new session with them."
+  echo
+  say "Are you an agent, installing this for someone? Connect yourself, and only yourself."
+  say "It changes your own settings, so run it outside your sandbox, if you have one:"
+  say "  \"$bin_dir/yap\" agents          lists the ids"
+  say "  \"$bin_dir/yap\" connect <id>    use your own"
 else
   say "Your keys, settings and agents are as you left them."
 fi

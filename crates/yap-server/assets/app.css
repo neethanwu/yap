@@ -1351,7 +1351,7 @@ html.welcome-page, html.welcome-page body {
   user-select: none;
   cursor: default;
 }
-.welcome {
+.welcome-page .welcome {
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -1406,7 +1406,7 @@ html.welcome-page, html.welcome-page body {
 }
 .welcome-steps li.done { color: #ffffffa6; }
 .welcome-steps li.current { background: #ffffff24; color: #fff; font-weight: var(--font-weight-semibold); }
-.welcome-mark {
+.welcome-page .welcome-mark {
   flex: none;
   display: grid;
   place-items: center;

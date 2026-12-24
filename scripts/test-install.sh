@@ -61,10 +61,10 @@ check_install() {
   test -x "$bin/yap"
   test "$(readlink "$bin/yap")" = "$apps/yap.app/Contents/MacOS/yap"
   if [ "$2" = first ]; then
-    grep -Fq "First install. The yap command is at $bin/yap" "$root/output"
-    grep -Fq "Settings → Agents" "$root/output"
+    grep -Fq "turn on the" "$root/output"
+    grep -Fq "\"$bin/yap\" connect <id>" "$root/output"
   else
-    if grep -Fq "First install" "$root/output"; then
+    if grep -Fq "Connect yourself" "$root/output"; then
       echo "Unexpected invitation to connect on reinstall" >&2
       exit 1
     fi
