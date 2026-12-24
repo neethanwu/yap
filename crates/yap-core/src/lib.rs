@@ -8,6 +8,7 @@ pub mod duck;
 pub mod error;
 pub mod keys;
 pub mod migrate;
+pub mod pace;
 pub mod paths;
 pub mod providers;
 pub mod settings;

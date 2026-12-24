@@ -10,6 +10,7 @@ use tokio::sync::Mutex;
 use super::{AudioResponse, Services, SpeechRequest, Voice, byte_stream, send};
 use crate::audio::AudioFormat;
 use crate::error::{Error, Result};
+use crate::pace;
 
 const NAME: &str = "OpenRouter";
 const CATALOG_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -108,10 +109,9 @@ pub async fn synthesize(s: &Services, req: &SpeechRequest<'_>) -> Result<AudioRe
     if let (Some(style), Some(true)) = (req.style, model.map(|m| m.instructions)) {
         body["instructions"] = json!(style);
     }
-    if let Some((min, max)) = model.and_then(|m| m.speed)
-        && (req.speed - 1.0).abs() > f32::EPSILON
-    {
-        body["speed"] = json!(req.speed.clamp(min, max));
+    let (speed, speed_left) = pace::split(req.speed, model.and_then(|m| m.speed));
+    if let Some(speed) = speed.filter(|s| *s != 1.0) {
+        body["speed"] = json!(speed);
     }
     let res = send(
         NAME,
@@ -125,6 +125,7 @@ pub async fn synthesize(s: &Services, req: &SpeechRequest<'_>) -> Result<AudioRe
     Ok(AudioResponse {
         format: audio,
         body: byte_stream(res),
+        speed_left,
     })
 }
 

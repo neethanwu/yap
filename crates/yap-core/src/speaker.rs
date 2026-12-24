@@ -19,6 +19,7 @@ use crate::audio::{AudioOut, ByteReader, Playback, decode};
 use crate::chunk::chunk_text;
 use crate::error::{Error, Result};
 use crate::keys::KeyStore;
+use crate::pace::{self, Stretch};
 use crate::providers::{AudioResponse, Services, SpeechRequest};
 use crate::settings::{ProviderId, Settings, VoiceChoice};
 
@@ -991,6 +992,8 @@ fn prepare(
         .keys
         .get(provider)?
         .ok_or(Error::MissingKey(provider))?;
+    // From the whole line, so every piece of it goes at one pace.
+    let speed = pace::speed(provider, &voice.choice.model, text, voice.speed);
     let mut pieces = if Services::streams(provider) {
         vec![text.to_string()]
     } else {
@@ -1009,7 +1012,7 @@ fn prepare(
                 let req = SpeechRequest {
                     text: &piece,
                     style: style.as_deref(),
-                    speed: voice.speed,
+                    speed,
                     choice: &voice.choice,
                     key: &key,
                 };
@@ -1100,12 +1103,27 @@ async fn play(
         }
     });
     let (pb, first) = (playback.clone(), first.clone());
-    let format = response.format;
+    let (format, speed) = (response.format, response.speed_left);
     let decoding = tokio::task::spawn_blocking(move || {
-        decode(format, reader, |channels, rate, samples| {
-            first.get_or_init(|| t0.elapsed().as_millis() as u64);
-            pb.append(channels, rate, samples);
-        })
+        let append = |channels, rate, samples: Vec<f32>| {
+            if !samples.is_empty() {
+                first.get_or_init(|| t0.elapsed().as_millis() as u64);
+                pb.append(channels, rate, samples);
+            }
+        };
+        if !pace::audible(speed) {
+            return decode(format, reader, append);
+        }
+        let mut stretch: Option<(Stretch, u16, u32)> = None;
+        let decoded = decode(format, reader, |channels, rate, samples| {
+            let (s, ..) = stretch
+                .get_or_insert_with(|| (Stretch::new(speed, channels, rate), channels, rate));
+            append(channels, rate, s.push(&samples));
+        });
+        if let Some((s, channels, rate)) = stretch {
+            append(channels, rate, s.finish());
+        }
+        decoded
     });
     tokio::select! {
         r = decoding => r.map_err(|e| Error::Audio(e.to_string()))?,
@@ -1260,8 +1278,10 @@ mod tests {
         assert_eq!(f.outcome, Outcome::Done);
         assert_eq!(f.agent, "Claude Code");
         assert!(f.first_sound_ms.is_some());
+        // v4 Turbo ignores a speed, so it isn't sent one.
         assert_eq!(r.samples.load(Ordering::SeqCst), 2400);
         let sent = &r.server.received_requests().await.unwrap()[0];
+        assert!(!String::from_utf8_lossy(&sent.body).contains("speed"));
         assert_eq!(sent.headers["xi-api-key"], "k");
         assert!(
             sent.url
@@ -1269,6 +1289,16 @@ mod tests {
                 .unwrap()
                 .contains("output_format=pcm_24000")
         );
+    }
+
+    #[tokio::test]
+    async fn a_speed_the_service_cannot_do_is_done_here() {
+        let r = rig(Hold::None, Some("k")).await;
+        let id = queued_id(r.speaker.say(line("好了。"), &Who::named("Codex")).unwrap());
+        r.speaker.wait(id).await.unwrap();
+        // 100 ms from the service, at the pace for Chinese.
+        let samples = r.samples.load(Ordering::SeqCst);
+        assert!((1700..2150).contains(&samples), "{samples}");
     }
 
     #[tokio::test]
@@ -1837,17 +1867,13 @@ mod tests {
         let cursor = Who::session("2", "Cursor", Some("api"));
         let a = queued_id(r.speaker.say(line("first"), &codex).unwrap());
         r.speaker.wait(a).await;
-        let b = queued_id(
-            r.speaker
-                .say(line("The API build passed."), &cursor)
-                .unwrap(),
-        );
+        let b = queued_id(r.speaker.say(line("API build passed."), &cursor).unwrap());
         r.speaker.wait(b).await;
         let c = queued_id(r.speaker.say(line("third"), &codex).unwrap());
         r.speaker.wait(c).await;
         assert_eq!(
             texts_sent(&requests(&r).await),
-            ["first", "The API build passed.", "Codex, web.", "third"]
+            ["first", "API build passed.", "Codex, web.", "third"]
         );
     }
 

@@ -62,6 +62,9 @@ pub type ByteStream = Pin<Box<dyn Stream<Item = std::result::Result<Bytes, Strin
 pub struct AudioResponse {
     pub format: AudioFormat,
     pub body: ByteStream,
+    /// How much faster it still has to be played: the part of the speed the service
+    /// couldn't do (see `pace`).
+    pub speed_left: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -416,6 +419,67 @@ mod tests {
             .unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn each_service_gets_the_speed_it_can_do() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; 480]))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "data": [
+                    { "id": "flash", "output_modalities": [{ "supported_parameters": {
+                        "speed": { "type": "range", "min": 0.7, "max": 1.2 } } }] },
+                    { "id": "gemini", "output_modalities": [{ "supported_parameters": {} }] }
+                ]})),
+            )
+            .mount(&server)
+            .await;
+        let services = Services::new(Endpoints {
+            elevenlabs: server.uri(),
+            fish: server.uri(),
+            openrouter: server.uri(),
+        });
+        use ProviderId::{Elevenlabs, Fish, Openrouter};
+        for (provider, model, at, sent, left) in [
+            (Fish, "s3-pro", "/prosody/speed", Some(1.5), 1.0),
+            (
+                Elevenlabs,
+                "eleven_flash_v2_5",
+                "/voice_settings/speed",
+                Some(1.2),
+                1.25,
+            ),
+            (
+                Elevenlabs,
+                "eleven_v4_turbo",
+                "/voice_settings/speed",
+                None,
+                1.5,
+            ),
+            (Openrouter, "flash", "/speed", Some(1.2), 1.25),
+            (Openrouter, "gemini", "/speed", None, 1.5),
+        ] {
+            let choice = VoiceChoice::new(model, "v");
+            let req = SpeechRequest {
+                text: "hi",
+                style: None,
+                speed: 1.5,
+                choice: &choice,
+                key: "k",
+            };
+            let r = services.synthesize(provider, &req).await.unwrap();
+            assert!((r.speed_left - left).abs() < 1e-4, "{model}");
+            let all = server.received_requests().await.unwrap();
+            let body: serde_json::Value = all.last().unwrap().body_json().unwrap();
+            let got = body.pointer(at).and_then(serde_json::Value::as_f64);
+            assert_eq!(got, sent, "{model}");
+        }
     }
 
     #[test]

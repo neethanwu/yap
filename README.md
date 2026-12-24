@@ -94,7 +94,7 @@ yap connects each agent with an MCP server (`yap mcp`), a skill that explains ho
 | `unsay` | Takes back the agent's own lines that haven't been heard yet. |
 | `voice_status` | Shows what's playing, what's waiting and when you last pressed stop. |
 
-One voice is shared by all your agents, so they take turns instead of talking over each other. In settings you choose how often they speak (chatty, balanced or quiet), the voice and its speed, and whether other sounds get quieter while yap talks.
+One voice is shared by all your agents, so they take turns instead of talking over each other. In settings you choose how often they speak (chatty, balanced or quiet), the voice and its speed (1× is a natural speaking pace, set for each language), and whether other sounds get quieter while yap talks.
 
 ## CLI
 
