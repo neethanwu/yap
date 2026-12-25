@@ -820,7 +820,8 @@ impl App {
                 if let (Some(n), Some(button), false) =
                     (self.note.borrow().as_ref(), button, words.is_null())
                 {
-                    n.show(&button, self.mtm);
+                    let outside = || on_main(|app| app.tell_note("yapNote.outside()"));
+                    n.show(&button, outside, self.mtm);
                     note::run(&n.web, &format!("yapNote.show({words})"));
                     let watch = RcBlock::new(|_t: NonNull<NSTimer>| with_app(|a| a.watch_note()));
                     *n.timer.borrow_mut() = Some(unsafe {

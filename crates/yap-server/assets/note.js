@@ -12,6 +12,7 @@ for (const k in D) document.querySelectorAll(`.d-${k}`).forEach((p) => p.setAttr
 
 const STAY = 6000; // on screen, once it has settled
 const LINGER = 1500; // at least, after the pointer leaves
+const READ = 10000; // after the pointer leaves an open one, unless a click elsewhere ends it
 const $ = (id) => document.getElementById(id);
 const note = $("note"), bubble = $("bubble"), words = $("words");
 let running = [], timer = 0, left = 0, since = 0;
@@ -41,6 +42,9 @@ function play(el, frames, duration, delay = 0, easing = "linear") {
   return a;
 }
 
+const isOpen = () => bubble.classList.contains("open");
+const closable = () => !leaving && (over || isOpen());
+
 /** Tell the app where things are, whenever they moved. */
 let last = "";
 function report() {
@@ -48,8 +52,10 @@ function report() {
   const box = (el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
   const style = getComputedStyle(bubble);
   const now = JSON.stringify({
-    note: "shape", mark: box($("mark")), bubble: box(bubble),
-    opacity: style.opacity * getComputedStyle(note).opacity, open: bubble.classList.contains("open"),
+    note: "shape", bubble: box(bubble),
+    // Where the pointer counts as being on the note.
+    parts: [$("mark"), ...(style.opacity > 0.5 ? [bubble] : []), ...(closable() ? [$("close")] : [])].map(box),
+    opacity: style.opacity * getComputedStyle(note).opacity, open: isOpen(),
   });
   if (now !== last) { last = now; tell(JSON.parse(now)); }
   requestAnimationFrame(report);
@@ -101,6 +107,7 @@ function leave() {
   leaving = true;
   const mine = ++run;
   clearTimeout(timer);
+  note.classList.add("leaving");
   if (calm) { play(note, { opacity: [1, 0] }, 160).finished.then(gone, gone); return; }
   const IN = "cubic-bezier(.5,0,.9,.5)";
   play(words, { opacity: [1, 0] }, 70);
@@ -113,8 +120,9 @@ function leave() {
 }
 
 function open() {
-  if (bubble.classList.contains("open") || !($("detail").textContent || $("more").children.length)) return;
+  if (isOpen() || !note.classList.contains("has-more")) return;
   bubble.classList.add("open");
+  note.classList.add("opened");
   bubble.style.height = `${words.offsetHeight}px`;
 }
 
@@ -125,6 +133,7 @@ window.yapNote = {
     $("line").textContent = line;
     $("detail").textContent = detail && ` ${detail}`;
     $("more").replaceChildren(...more.map((text) => Object.assign(document.createElement("div"), { textContent: text })));
+    note.classList.toggle("has-more", !!detail || more.length > 0);
     enter();
   },
   over(is) {
@@ -134,14 +143,16 @@ window.yapNote = {
     if (is) {
       seen = true;
       if (timer) { clearTimeout(timer); timer = 0; left -= performance.now() - since; }
-    } else if (left) hold(Math.max(LINGER, left));
+    } else if (left) hold(Math.max(isOpen() ? READ : LINGER, left));
   },
   click(x, y) {
     if (leaving) return;
     const r = $("close").getBoundingClientRect();
-    if (x >= r.left - 6 && x <= r.right + 6 && y >= r.top - 6 && y <= r.bottom + 6) leave();
+    if (x >= r.left - 3 && x <= r.right + 3 && y >= r.top - 3 && y <= r.bottom + 3) leave();
     else if (x >= bubble.getBoundingClientRect().left) open();
   },
+  /** A click somewhere else puts an open one away, like a menu. A closed one leaves by itself. */
+  outside() { if (isOpen()) leave(); },
   /** The menu opened over it. */
   leave() { seen = true; leave(); },
 };

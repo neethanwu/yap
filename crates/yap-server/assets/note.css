@@ -5,13 +5,13 @@
 @font-face { font-family: "Allo"; src: url("/assets/fonts/Allo-Variable.woff2") format("woff2"); font-weight: 100 900; }
 
 :root {
-  --ink: #0e1015; --ink-2: #4d5159; --glass: #ffffffc7; --glass-over: #ffffffe6; --chip: #0e10150f;
+  --ink: #0e1015; --ink-2: #4d5159; --glass: #ffffffc7; --glass-over: #ffffffe6; --close: #ffffff;
   --edge: 0 .5px 0 #ffffffe6 inset, 0 0 0 .5px #0e10151a, 0 14px 40px #0e101529;
   --ease: cubic-bezier(0.2, 0, 0, 1);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --ink: #f3f4f7; --ink-2: #babec4; --glass: #24262eb3; --glass-over: #24262ee6; --chip: #ffffff1a;
+    --ink: #f3f4f7; --ink-2: #babec4; --glass: #24262eb3; --glass-over: #24262ee6; --close: #3a3d47;
     --edge: 0 .5px 0 #ffffff38 inset, 0 0 0 .5px #ffffff1f inset, 0 0 0 .5px #00000080, 0 14px 40px #00000066;
   }
 }
@@ -36,7 +36,7 @@ body { font: 13px/18px "Geist", system-ui, sans-serif; color: var(--ink); -webki
 #bubble.open { border-radius: 6px 18px 18px 18px; }
 #words { width: 276px; padding: 12px 16px 13px; }
 .open #words { padding-bottom: 16px; }
-h1 { font: 700 15px/20px "Allo", system-ui, sans-serif; letter-spacing: -0.01em; }
+h1 { display: flex; justify-content: space-between; font: 700 15px/20px "Allo", system-ui, sans-serif; letter-spacing: -0.01em; }
 p { margin-top: 3px; color: var(--ink-2); }
 #more { color: var(--ink-2); }
 #more div { margin-top: 10px; }
@@ -46,7 +46,20 @@ p { margin-top: 3px; color: var(--ink-2); }
 .open #detail, .open #more { animation: appear 160ms 80ms both; }
 @keyframes appear { from { opacity: 0; } }
 
-#close { position: absolute; right: 10px; top: 10px; width: 20px; height: 20px; border-radius: 99px; background: var(--chip); display: grid; place-items: center; opacity: 0; transition: opacity 160ms; }
-#close path { fill: none; stroke: var(--ink-2); stroke-width: 1.4; stroke-linecap: round; }
-.over #close { opacity: 1; }
-@media (prefers-reduced-motion: reduce) { #bubble { transition: none; } .open #detail, .open #more { animation: none; } }
+/* Says there is more to read; gone once it is open. */
+#hint { display: none; align-items: center; gap: 4px; font: 500 12px/20px "Geist", system-ui, sans-serif; letter-spacing: 0; color: var(--ink-2); transition: color 160ms, opacity 80ms; }
+.has-more #hint { display: flex; }
+.over #hint { color: var(--ink); }
+.has-more .open #hint { opacity: 0; }
+#hint path { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+
+/* On the bubble's corner, like the mark's own sticker edge. */
+#close {
+  position: absolute; right: -7px; top: -5px; width: 22px; height: 22px; border-radius: 99px; display: grid; place-items: center;
+  background: var(--close); box-shadow: 0 0 0 .5px #0e101526, 0 2px 8px #0e101533;
+  opacity: 0; transform: scale(.6); transition: opacity 160ms var(--ease), transform 160ms var(--ease);
+}
+#close path { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-linecap: round; }
+.over #close, .opened #close { opacity: 1; transform: none; }
+.leaving #close { opacity: 0; transform: scale(.6); transition-duration: 80ms; }
+@media (prefers-reduced-motion: reduce) { #bubble, #close { transition: none; } .open #detail, .open #more { animation: none; } }

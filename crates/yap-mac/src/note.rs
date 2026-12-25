@@ -4,14 +4,17 @@
 #![allow(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
+use std::ptr::NonNull;
 
+use block2::RcBlock;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSEvent, NSImage, NSImageResizingMode, NSPanel, NSResponder,
-    NSScreen, NSStatusBarButton, NSStatusWindowLevel, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowAnimationBehavior,
-    NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSImage, NSImageResizingMode, NSPanel,
+    NSResponder, NSScreen, NSStatusBarButton, NSStatusWindowLevel, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{
     MainThreadMarker, NSData, NSEdgeInsets, NSObject, NSPoint, NSRect, NSSize, NSString, NSTimer,
@@ -68,9 +71,11 @@ pub struct Note {
     blur: Retained<NSVisualEffectView>,
     /// The bubble's outline, closed and open.
     masks: [Retained<NSImage>; 2],
-    /// The mark and the bubble, in the window, from the top left.
+    /// The mark, the bubble and its close button, in the window, from the top left.
     parts: RefCell<Vec<NSRect>>,
     over: Cell<bool>,
+    /// Watches for clicks in other apps, which put an open note away.
+    monitor: RefCell<Option<Retained<AnyObject>>>,
     /// Watches the pointer while the note shows.
     pub timer: RefCell<Option<Retained<NSTimer>>>,
 }
@@ -128,13 +133,19 @@ impl Note {
             masks: [mask([18.0, 18.0, 18.0, 6.0]), mask([6.0, 18.0, 18.0, 18.0])],
             parts: RefCell::default(),
             over: Cell::new(false),
+            monitor: RefCell::default(),
             timer: RefCell::default(),
         }
     }
 
     /// Bring the window up with its ball under the icon's, moved left if the note
     /// wouldn't fit. Nothing is drawn in it yet.
-    pub fn show(&self, icon: &NSStatusBarButton, mtm: MainThreadMarker) {
+    pub fn show(
+        &self,
+        icon: &NSStatusBarButton,
+        on_outside_click: impl Fn() + 'static,
+        mtm: MainThreadMarker,
+    ) {
         let bar = icon.window();
         let hung = bar.as_ref().and_then(|bar| {
             let frame = bar.frame();
@@ -168,11 +179,16 @@ impl Note {
             (top - SIZE.height).round(),
         ));
         self.panel.orderFrontRegardless();
+        let block = RcBlock::new(move |_e: NonNull<NSEvent>| on_outside_click());
+        *self.monitor.borrow_mut() = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+            NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown,
+            &block,
+        );
     }
 
     /// The page moved the bubble: keep the blur under it.
     pub fn shape(&self, message: &Value) {
-        let (Some(mark), Some(bubble)) = (rect(&message["mark"]), rect(&message["bubble"])) else {
+        let Some(bubble) = rect(&message["bubble"]) else {
             return;
         };
         let opacity = message["opacity"].as_f64().unwrap_or(0.0);
@@ -182,11 +198,8 @@ impl Note {
         self.blur.setAlphaValue(opacity);
         self.blur
             .setMaskImage(Some(&self.masks[usize::from(message["open"] == true)]));
-        let mut parts = vec![mark];
-        if opacity > 0.5 {
-            parts.push(bubble);
-        }
-        *self.parts.borrow_mut() = parts;
+        let parts = message["parts"].as_array();
+        *self.parts.borrow_mut() = parts.into_iter().flatten().filter_map(rect).collect();
     }
 
     /// Where the pointer is now. Returns whether it is on the note, when that changed.
@@ -211,6 +224,9 @@ impl Drop for Note {
     fn drop(&mut self) {
         if let Some(t) = self.timer.borrow_mut().take() {
             t.invalidate();
+        }
+        if let Some(m) = self.monitor.borrow_mut().take() {
+            unsafe { NSEvent::removeMonitor(&m) };
         }
         self.panel.orderOut(None);
     }
