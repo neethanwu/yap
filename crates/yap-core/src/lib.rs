@@ -12,6 +12,7 @@ pub mod migrate;
 pub mod pace;
 pub mod paths;
 pub mod providers;
+pub mod quit;
 pub mod settings;
 pub mod skill;
 pub mod speaker;

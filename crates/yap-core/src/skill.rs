@@ -201,15 +201,16 @@ pub fn lead(settings: &Settings) -> String {
     }
     match settings.how_often {
         HowOften::Chatty => format!(
-            "Before you end a turn where you did real work or need something from the user, tell them {SAY}."
+            "Before you end a turn where you did real work or need something from the user, tell them {SAY}. \
+             Stay silent if another agent gave you the work."
         ),
         HowOften::Balanced => format!(
             "Before you end a turn with a question, a surprise, or finished work that took a while, \
-             tell the user {SAY}. Stay silent for quick answers and small edits."
+             tell the user {SAY}. Stay silent for quick answers, small edits and work another agent gave you."
         ),
         HowOften::Quiet => format!(
             "Before you end a turn that needs the user (a question, a blocker, something that can't \
-             wait), tell them {SAY}. Otherwise stay silent."
+             wait), tell them {SAY}. Otherwise, or if another agent gave you the work, stay silent."
         ),
     }
 }
@@ -252,6 +253,8 @@ This is the user's hint. You still decide when something is worth saying.
 ## One voice, many hands
 - The user may have several agents working at once. You all share one voice and one queue,
   and to the user it should sound like one assistant keeping them posted, not a crowd.
+- Did another agent give you this work? Stay silent and put what matters in your result:
+  that agent tells the user.
 - Lead with what the line is about, not with who you are: \"The web migration ran. Two tables
   conflict and I need you to pick one.\" Name the project or task when the user could
   wonder which one you mean; if you don't, yap names it when the speaker changes.
@@ -275,7 +278,6 @@ This is the user's hint. You still decide when something is worth saying.
 - Things changed before a line was heard? speak again with replaces set to its id: the new
   line takes its place, or cuts it off if it is playing. replaces \"all\" replaces everything
   of yours still playing or waiting. unsay takes lines back without saying anything new.
-- All of this only ever touches your own lines.
 
 ## Your voice
 {}
@@ -376,7 +378,7 @@ mod tests {
                 assert!(first.contains("yap's speak tool"), "{first}");
                 assert!(first.chars().count() <= LEAD_MAX, "{first}");
                 // Claude Code cuts a server's instructions here.
-                assert!(text.chars().count() <= 4096);
+                assert!(text.chars().count() <= 4096, "{}", text.chars().count());
 
                 s.sound = false;
                 assert!(skill(&s).lines().next().unwrap().contains("sound off"));

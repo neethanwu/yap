@@ -16,21 +16,19 @@ const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-0
 
 /// Why the yap server didn't do what was asked.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Refusal {
-    pub message: String,
+pub enum Refusal {
+    Failed(String),
     /// Only the user can fix it, in yap settings (no key, no voice, a key the service
     /// rejected): trying again won't help until they do.
-    pub user_must_fix: bool,
+    UserMustFix(String),
+    /// The user quit yap, and it stays closed until they open it.
+    UserQuit,
 }
 
-impl From<String> for Refusal {
-    fn from(message: String) -> Self {
-        Refusal {
-            message,
-            user_must_fix: false,
-        }
-    }
-}
+/// All an agent hears from yap when another agent started it, in place of the skill and as
+/// the answer to every tool. Facts, not orders: agents distrust orders in a tool's result.
+const BACKGROUND: &str = "Another agent started you, and that agent talks to the user, so yap \
+stays silent in this session. What you put in your result reaches it.";
 
 /// What the MCP server needs from the rest of yap.
 pub trait Backend {
@@ -52,10 +50,12 @@ pub struct Session {
     pub id: String,
     /// The folder the agent started yap in, e.g. "yap".
     pub project: Option<String>,
+    /// Another agent started this one: it reports to that agent, not to the user.
+    pub background: bool,
 }
 
 impl Session {
-    pub fn current() -> Self {
+    pub fn current(background: bool) -> Self {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -71,6 +71,7 @@ impl Session {
         Self {
             id: format!("{}-{nanos}", std::process::id()),
             project,
+            background,
         }
     }
 }
@@ -172,22 +173,34 @@ async fn handle<B: Backend>(
     let result = match method {
         "initialize" => {
             state.agent = display_name(params["clientInfo"]["name"].as_str().unwrap_or_default());
-            state.known = backend.known().await;
             let asked = params["protocolVersion"].as_str().unwrap_or_default();
             let version = VERSIONS
                 .iter()
                 .find(|v| **v == asked)
                 .unwrap_or(&VERSIONS[0]);
-            backend.warm().await;
+            let instructions = if session.background {
+                BACKGROUND.to_string()
+            } else {
+                state.known = backend.known().await;
+                backend.warm().await;
+                backend.skill().await
+            };
             json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "yap", "title": "yap", "version": yap_core::VERSION },
-                "instructions": backend.skill().await,
+                "instructions": instructions,
             })
         }
         "ping" => json!({}),
+        "tools/list" if session.background => {
+            // Still there to be found, since the agent's own instructions may mention it.
+            let mut speak = speak_tool();
+            speak["description"] = json!(BACKGROUND);
+            json!({ "tools": [speak] })
+        }
         "tools/list" => json!({ "tools": [speak_tool(), unsay_tool(), status_tool()] }),
+        "tools/call" if session.background => tool_text(BACKGROUND, false),
         "tools/call" => {
             let args = &params["arguments"];
             match params["name"].as_str().unwrap_or_default() {
@@ -343,20 +356,39 @@ async fn call_speak<B: Backend>(
             }
             tool_text(&out, false)
         }
-        Err(r) => tool_text(&refused(&r), true),
+        Err(r) => refused(&r),
     }
 }
 
 /// A speak that yap refused, with what the agent should do about it.
-fn refused(r: &Refusal) -> String {
-    if r.user_must_fix {
-        format!(
-            "Not spoken: {} Only the user can fix this. Don't call speak again \
-             in this session unless they say it's fixed; if it matters, mention it once in text.",
-            r.message
-        )
-    } else {
-        format!("Not spoken: {}", r.message)
+fn refused(r: &Refusal) -> Value {
+    match r {
+        Refusal::Failed(message) => tool_text(&format!("Not spoken: {message}"), true),
+        Refusal::UserMustFix(message) => tool_text(
+            &format!(
+                "Not spoken: {message} Only the user can fix this. Don't call speak again \
+                 in this session unless they say it's fixed; if it matters, mention it once in text."
+            ),
+            true,
+        ),
+        // Their choice, like sound off, and not an error.
+        Refusal::UserQuit => tool_text(
+            "Not spoken: the user has quit yap. Say it in text instead.",
+            false,
+        ),
+    }
+}
+
+/// `unsay` or `voice_status` that yap refused.
+fn failed(what: &str, r: &Refusal) -> Value {
+    match r {
+        Refusal::Failed(message) | Refusal::UserMustFix(message) => {
+            tool_text(&format!("{what}: {message}"), true)
+        }
+        Refusal::UserQuit => tool_text(
+            "The user has quit yap: nothing is playing or waiting.",
+            false,
+        ),
     }
 }
 
@@ -377,14 +409,14 @@ async fn call_unsay<B: Backend>(
     }
     match backend.post("/api/unsay", body).await {
         Ok(v) => tool_text(&describe_unsaid(&v), false),
-        Err(r) => tool_text(&format!("Couldn't take it back: {}", r.message), true),
+        Err(r) => failed("Couldn't take it back", &r),
     }
 }
 
 async fn call_status<B: Backend>(backend: &B, session: &Session, agent: &str) -> Value {
     match backend.post("/api/session", caller(session, agent)).await {
         Ok(v) => tool_text(&describe_outlook(&v), false),
-        Err(r) => tool_text(&format!("Couldn't reach yap: {}", r.message), true),
+        Err(r) => failed("Couldn't reach yap", &r),
     }
 }
 
@@ -570,6 +602,8 @@ mod tests {
         /// Every (path, body) posted.
         posted: Arc<Mutex<Vec<(String, Value)>>>,
         answer: Option<Value>,
+        refusal: Option<Refusal>,
+        warmed: Arc<Mutex<bool>>,
         /// What the session knows after the news. The yap it talks to has none for it then.
         news: Option<Value>,
     }
@@ -590,12 +624,11 @@ mod tests {
             {
                 a["news"] = json!({ "text": "Your voice changed.", "known": new });
             }
-            answer.ok_or_else(|| Refusal {
-                message: "No ElevenLabs key yet. Add one in yap settings.".into(),
-                user_must_fix: true,
-            })
+            answer.ok_or_else(|| self.refusal.clone().expect("an answer or a refusal"))
         }
-        async fn warm(&self) {}
+        async fn warm(&self) {
+            *self.warmed.lock().unwrap() = true;
+        }
     }
 
     fn answering(answer: Value) -> Fake {
@@ -605,12 +638,24 @@ mod tests {
         }
     }
 
+    fn refusing(refusal: Refusal) -> Fake {
+        Fake {
+            refusal: Some(refusal),
+            ..Fake::default()
+        }
+    }
+
     async fn talk(backend: Fake, messages: &[Value]) -> Vec<Value> {
+        talk_as(false, backend, messages).await
+    }
+
+    async fn talk_as(background: bool, backend: Fake, messages: &[Value]) -> Vec<Value> {
         let input: String = messages.iter().map(|m| format!("{m}\n")).collect();
         let mut out = Vec::new();
         let session = Session {
             id: "s1".into(),
             project: Some("yap".into()),
+            background,
         };
         serve(backend, session, input.as_bytes(), &mut out)
             .await
@@ -754,7 +799,9 @@ mod tests {
     #[tokio::test]
     async fn failures_come_back_as_tool_errors() {
         let replies = talk(
-            Fake::default(),
+            refusing(Refusal::UserMustFix(
+                "No ElevenLabs key yet. Add one in yap settings.".into(),
+            )),
             &[
                 init(),
                 call("speak", json!({"text":"hi"})),
@@ -777,10 +824,48 @@ mod tests {
 
     #[test]
     fn other_refusals_dont_tell_the_agent_to_give_up() {
-        let text = refused(&Refusal::from(
-            "Couldn't reach OpenRouter: timed out".to_string(),
+        let said = refused(&Refusal::Failed(
+            "Couldn't reach OpenRouter: timed out".into(),
         ));
-        assert_eq!(text, "Not spoken: Couldn't reach OpenRouter: timed out");
+        assert_eq!(
+            said["content"][0]["text"],
+            "Not spoken: Couldn't reach OpenRouter: timed out"
+        );
+        assert_eq!(said["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn a_yap_the_user_quit_is_not_an_error() {
+        for (tool, want) in [
+            ("speak", "Say it in text instead"),
+            ("unsay", "quit yap"),
+            ("voice_status", "quit yap"),
+        ] {
+            let args = json!({ "text": "hi" });
+            let (text, _) = one_call(refusing(Refusal::UserQuit), tool, args).await;
+            assert!(text.contains(want), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_started_by_another_stays_silent() {
+        let fake = answering(json!({"status":"queued","id":7,"ahead":0}));
+        let (posted, warmed) = (fake.posted.clone(), fake.warmed.clone());
+        let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+        let say = || call("speak", json!({"text":"hi"}));
+        let messages = [init(), list, say(), call("voice_status", json!({}))];
+        let replies = talk_as(true, fake, &messages).await;
+        assert_eq!(replies[0]["result"]["instructions"], BACKGROUND);
+        let tools = replies[1]["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["description"], BACKGROUND);
+        for r in &replies[2..] {
+            assert_eq!(r["result"]["isError"], false);
+            assert_eq!(r["result"]["content"][0]["text"], BACKGROUND);
+        }
+        // yap itself isn't asked for anything, or even started.
+        assert!(posted.lock().unwrap().is_empty());
+        assert!(!*warmed.lock().unwrap());
     }
 
     #[tokio::test]

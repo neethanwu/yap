@@ -3,6 +3,7 @@
 
 mod daemon;
 mod mcp;
+mod started_by;
 
 /// `println!` without the panic when stdout is closed early (`yap voices | head`).
 macro_rules! out {
@@ -200,6 +201,7 @@ fn run_app(paths: Paths) -> ExitCode {
             base_url: paths.base_url(),
             runtime: runtime.handle().clone(),
             login_item: installed,
+            on_quit: Box::new(move || yap_core::quit::mark(&paths)),
         },
         menu_shows,
     );
@@ -456,6 +458,9 @@ async fn status(paths: &Paths) -> CliResult {
     );
     let client = Client::new(paths);
     match client.health().await {
+        None if yap_core::quit::by_user(paths) => {
+            out!("yap      not running (you quit it; `yap` opens it again)")
+        }
         None => out!("yap      not running (starts when something speaks)"),
         Some(h) => {
             let state = client.get("/api/state").await.unwrap_or_default();

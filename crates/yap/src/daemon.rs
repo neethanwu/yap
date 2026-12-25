@@ -29,6 +29,7 @@ pub async fn serve(
     updates: Option<yap_server::Updates>,
 ) -> CliResult {
     std::fs::create_dir_all(&paths.home).map_err(|e| e.to_string())?;
+    yap_core::quit::clear(paths);
     // Remember keys once read: the keychain is asked once, not once per line.
     let key_store: Arc<dyn keys::KeyStore> = Arc::new(keys::Remembered::new(keys::open(paths)));
     match keys::import_env(key_store.as_ref(), |k| std::env::var(k).ok()) {

@@ -21,6 +21,8 @@ pub struct Options {
     /// yap.app may add itself to Login Items: true only for an installed app, never for
     /// a development build.
     pub login_item: bool,
+    /// The user chose Quit in the menu, and yap is about to end.
+    pub on_quit: Box<dyn Fn()>,
 }
 
 /// A window to bring up, asked for by `yap open` and friends.

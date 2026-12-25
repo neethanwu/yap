@@ -71,7 +71,7 @@ pub fn run(options: Options, mut shows: tokio::sync::mpsc::UnboundedReceiver<Sho
     ns_app.setMainMenu(Some(&main_menu(mtm)));
 
     let client = Client::new(options.base_url, options.runtime.clone());
-    let app = App::new(mtm, client, options.login_item);
+    let app = App::new(mtm, client, options.login_item, options.on_quit);
     APP.with(|c| {
         let _ = c.set(app.clone());
     });
@@ -366,6 +366,7 @@ struct App {
     mtm: MainThreadMarker,
     client: Client,
     login_item: bool,
+    on_quit: Box<dyn Fn()>,
     target: Retained<Target>,
     item: Retained<NSStatusItem>,
     icons: Icons,
@@ -392,7 +393,12 @@ fn image(svg: icon::Svg) -> Retained<NSImage> {
 }
 
 impl App {
-    fn new(mtm: MainThreadMarker, client: Client, login_item: bool) -> Rc<Self> {
+    fn new(
+        mtm: MainThreadMarker,
+        client: Client,
+        login_item: bool,
+        on_quit: Box<dyn Fn()>,
+    ) -> Rc<Self> {
         let target = Target::new(mtm);
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         let icons = Icons {
@@ -420,6 +426,7 @@ impl App {
             mtm,
             client,
             login_item,
+            on_quit,
             target,
             item,
             icons,
@@ -657,6 +664,7 @@ impl App {
         } else if message["close"] == true {
             self.close_menu();
         } else if message["quit"] == true {
+            (self.on_quit)();
             quit();
         } else if let Some(at) = message["settings"].as_str() {
             let at = (!at.is_empty()).then(|| at.to_string());

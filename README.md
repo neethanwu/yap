@@ -51,7 +51,7 @@ curl -fsSL https://releases.neethanwu.com/yap/install.sh | sh
 
 The installer checks the download's signature, puts yap in Applications and `yap` on your PATH, and opens yap. A short checklist under its menu bar icon takes you to settings, where you add a key for a speech service, pick a voice, and turn on the agents you use. New agent sessions can speak right away. Sessions that were already open need a restart.
 
-Requires macOS 14.4 or later. yap updates itself in the background and installs an update only while nothing is being said.
+Requires macOS 14.4 or later. yap updates itself in the background and installs an update only while nothing is being said. It opens at login, and agents open it when they need it. If you quit it from its menu, it stays closed until you open it or restart your Mac.
 
 ## Voices
 
@@ -85,7 +85,7 @@ yap connects each agent with an MCP server (`yap mcp`), a skill that explains ho
 | `unsay` | Takes back the agent's own lines that haven't been heard yet. |
 | `voice_status` | Shows what's playing, what's waiting and when you last pressed stop. |
 
-One voice is shared by all your agents, so they take turns instead of talking over each other. In settings you choose how often they speak (chatty, balanced or quiet), the voice and its speed (1× is a natural speaking pace, set for each language), and whether other sounds get quieter while yap talks.
+One voice is shared by all your agents, so they take turns instead of talking over each other. An agent that another agent started stays silent and reports to that one, so you only hear from the agent you talk to. In settings you choose how often they speak (chatty, balanced or quiet), the voice and its speed (1× is a natural speaking pace, set for each language), and whether other sounds get quieter while yap talks.
 
 ## CLI
 

@@ -49,6 +49,11 @@ impl Paths {
         self.home.join("lines-added")
     }
 
+    /// Made when the user quits yap (see `quit`).
+    pub fn quit(&self) -> PathBuf {
+        self.home.join("quit")
+    }
+
     pub fn cache(&self) -> PathBuf {
         self.home.join("cache")
     }
