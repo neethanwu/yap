@@ -1603,6 +1603,7 @@ html.menu-page, html.menu-page body {
   text-overflow: ellipsis;
   color: var(--ink-2);
 }
+.bar .row .aside.news { font-size: 13px; line-height: 16px; color: var(--accent); font-weight: var(--font-weight-semibold); }
 .bar .row kbd { font: inherit; font-size: 13px; line-height: 16px; color: var(--ink-3); }
 .bar .chev { flex: none; fill: none; stroke: var(--ink-3); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 

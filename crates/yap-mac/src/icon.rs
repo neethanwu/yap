@@ -14,6 +14,9 @@ pub const HEIGHT: f64 = 18.0;
 /// The view box height: the mark spans y 14 to 50.
 const BOX: f64 = 36.0;
 
+/// From the left edge of any of these icons to the middle of the ball, in points.
+pub const BALL_X: f64 = (21.3 - 4.0) * HEIGHT / BOX;
+
 /// An icon: SVG text and its width in viewBox units.
 pub struct Svg {
     pub text: String,
@@ -39,6 +42,52 @@ pub fn points(width: f64) -> f64 {
 /// Idle: the ball alone.
 pub fn ready() -> Svg {
     svg(35.0, &format!(r#"<path d="{BALL}"/>"#))
+}
+
+/// Frames of the icon giving a little as the update note's ball leaves it or comes back,
+/// `GIVE_SECS` apart. The last one is the icon at rest.
+pub const GIVE_SECS: f64 = 1.0 / 60.0;
+
+/// The ball lets go: pulled down, then springs back.
+pub fn letting_go() -> Vec<Svg> {
+    give(
+        20,
+        &[(1.07, 0.88, 3.0), (0.96, 1.06, -2.0), (1.0, 1.0, 0.0)],
+    )
+}
+
+/// The ball is back: a small bump upwards.
+pub fn taking_back() -> Vec<Svg> {
+    give(12, &[(1.06, 0.92, -2.0), (1.0, 1.0, 0.0)])
+}
+
+/// Move through `poses` (width, height, how far down) from rest, evenly over `frames`.
+fn give(frames: usize, poses: &[(f64, f64, f64)]) -> Vec<Svg> {
+    let pose = |i: usize| {
+        if i == 0 {
+            (1.0, 1.0, 0.0)
+        } else {
+            poses[i - 1]
+        }
+    };
+    (1..=frames)
+        .map(|f| {
+            let at = (f * poses.len()) as f64 / frames as f64;
+            let i = (at.ceil() as usize).clamp(1, poses.len());
+            let t = at - (i - 1) as f64;
+            let t = t * t * (3.0 - 2.0 * t);
+            let (a, b) = (pose(i - 1), pose(i));
+            let mix = |a: f64, b: f64| a + (b - a) * t;
+            let (x, y, down) = (mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2));
+            svg(
+                35.0,
+                &format!(
+                    r#"<path transform="translate(21.3 {:.2}) scale({x:.3} {y:.3}) translate(-21.3 -32)" d="{BALL}"/>"#,
+                    32.0 + down
+                ),
+            )
+        })
+        .collect()
 }
 
 /// Frames in one breath of the speaking icon, shown `FRAME_SECS` apart.
@@ -88,5 +137,11 @@ mod tests {
         let w: Vec<f64> = (0..FRAMES).map(|f| speaking(f).width).collect();
         assert!(w.iter().all(|x| *x == w[0]));
         assert!(ready().text.contains(r#"height="18""#));
+        // The note's nudge starts and ends on the idle icon, so nothing jumps.
+        for frames in [letting_go(), taking_back()] {
+            assert!(frames.iter().all(|f| f.width == ready().width));
+            let end = &frames.last().unwrap().text;
+            assert!(end.contains("translate(21.3 32.00) scale(1.000 1.000)"));
+        }
     }
 }

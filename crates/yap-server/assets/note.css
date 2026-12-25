@@ -1,0 +1,52 @@
+/* The note after an update. Values from the Paper file "yap", page "Update note". The app
+   puts the blur under the bubble (crates/yap-mac/src/note.rs); the window is see-through. */
+
+@font-face { font-family: "Geist"; src: url("/assets/fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "Allo"; src: url("/assets/fonts/Allo-Variable.woff2") format("woff2"); font-weight: 100 900; }
+
+:root {
+  --ink: #0e1015; --ink-2: #4d5159; --glass: #ffffffc7; --glass-over: #ffffffe6; --chip: #0e10150f;
+  --edge: 0 .5px 0 #ffffffe6 inset, 0 0 0 .5px #0e10151a, 0 14px 40px #0e101529;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #f3f4f7; --ink-2: #babec4; --glass: #24262eb3; --glass-over: #24262ee6; --chip: #ffffff1a;
+    --edge: 0 .5px 0 #ffffff38 inset, 0 0 0 .5px #ffffff1f inset, 0 0 0 .5px #00000080, 0 14px 40px #00000066;
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; overflow: hidden; background: transparent; }
+body { font: 13px/18px "Geist", system-ui, sans-serif; color: var(--ink); -webkit-font-smoothing: antialiased; cursor: default; user-select: none; -webkit-user-select: none; }
+
+#note { position: absolute; left: 24px; top: 8px; width: 367px; display: flex; align-items: flex-start; gap: 6px; visibility: hidden; }
+#mark { flex: none; overflow: visible; filter: drop-shadow(0 6px 14px #1b2a8a40); }
+#mark path { fill: #314de9; }
+#mark .far { fill: #98a6f4; }
+#mark .rim { fill: #fff; stroke: #fff; stroke-width: 4.4; stroke-linejoin: round; }
+#mark g { transform-box: view-box; transform-origin: 21.3px 32px; }
+#mark #ball { transform-origin: 21.3px 50px; }
+
+#bubble {
+  position: relative; flex: none; width: 276px; margin-top: 1px; overflow: hidden;
+  border-radius: 18px 18px 18px 6px; background: var(--glass); box-shadow: var(--edge);
+  transition: background-color 160ms, height 240ms var(--ease), border-radius 240ms var(--ease);
+}
+.over #bubble { background: var(--glass-over); }
+#bubble.open { border-radius: 6px 18px 18px 18px; }
+#words { width: 276px; padding: 12px 16px 13px; }
+.open #words { padding-bottom: 16px; }
+h1 { font: 700 15px/20px "Allo", system-ui, sans-serif; letter-spacing: -0.01em; }
+p { margin-top: 3px; color: var(--ink-2); }
+#more { color: var(--ink-2); }
+#more div { margin-top: 10px; }
+#detail, #more { display: none; }
+.open #detail { display: inline; }
+.open #more { display: block; }
+.open #detail, .open #more { animation: appear 160ms 80ms both; }
+@keyframes appear { from { opacity: 0; } }
+
+#close { position: absolute; right: 10px; top: 10px; width: 20px; height: 20px; border-radius: 99px; background: var(--chip); display: grid; place-items: center; opacity: 0; transition: opacity 160ms; }
+#close path { fill: none; stroke: var(--ink-2); stroke-width: 1.4; stroke-linecap: round; }
+.over #close { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { #bubble { transition: none; } .open #detail, .open #more { animation: none; } }

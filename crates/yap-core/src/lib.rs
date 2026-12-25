@@ -9,6 +9,7 @@ pub mod error;
 pub mod guide;
 pub mod keys;
 pub mod migrate;
+pub mod notes;
 pub mod pace;
 pub mod paths;
 pub mod providers;

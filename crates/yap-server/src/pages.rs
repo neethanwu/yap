@@ -1,4 +1,5 @@
-//! The settings page, the setup guide, the first-run checklist and the menu bar menu, built into the binary. Plain HTML, CSS and JS:
+//! The settings page, the setup guide, the first-run checklist, the menu bar menu and the
+//! note after an update, built into the binary. Plain HTML, CSS and JS:
 //! no build step, nothing fetched from the internet.
 
 use std::sync::LazyLock;
@@ -14,6 +15,7 @@ const SETTINGS: &str = include_str!("../assets/settings.html");
 const GUIDE: &str = include_str!("../assets/guide.html");
 const WELCOME: &str = include_str!("../assets/welcome.html");
 const MENU: &str = include_str!("../assets/menu.html");
+const NOTE: &str = include_str!("../assets/note.html");
 
 /// Pages share one header; the version is the binary's own.
 fn page(body: &str) -> String {
@@ -64,6 +66,15 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/guide", get(|| async { serve(HTML, GUIDE_PAGE.as_str()) }))
         .route("/welcome", get(|| async { serve(HTML, WELCOME) }))
         .route("/menu", get(|| async { serve(HTML, MENU) }))
+        .route("/note", get(|| async { serve(HTML, NOTE) }))
+        .route(
+            "/assets/note.css",
+            asset!("text/css; charset=utf-8", "note.css"),
+        )
+        .route(
+            "/assets/note.js",
+            asset!("text/javascript; charset=utf-8", "note.js"),
+        )
         .route(
             "/assets/app.css",
             asset!("text/css; charset=utf-8", "app.css"),

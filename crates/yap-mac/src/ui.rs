@@ -3,7 +3,7 @@
 //! them, and animates the icon.
 #![allow(unsafe_code)]
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::NonNull;
 use std::rc::Rc;
 
@@ -31,8 +31,9 @@ use objc2_web_kit::{
 use serde_json::{Value, json};
 
 use crate::client::{Client, Msg};
+use crate::note::{self, Note};
 use crate::panel::{self, Panel};
-use crate::{Options, Show, icon};
+use crate::{Options, Show, icon, presence};
 
 thread_local! {
     static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
@@ -375,6 +376,11 @@ struct App {
     welcome: RefCell<Option<Panel>>,
     menu: RefCell<Option<(Panel, Retained<WKWebView>)>>,
     window: RefCell<Option<(Retained<NSWindow>, Retained<WKWebView>)>>,
+    note: RefCell<Option<Note>>,
+    /// Looking for a good moment to show the note.
+    note_waits: Cell<bool>,
+    /// The version of a note that came and went without the user pointing at it.
+    missed: RefCell<Option<String>>,
 }
 
 struct Icons {
@@ -435,6 +441,9 @@ impl App {
             welcome: RefCell::default(),
             menu: RefCell::default(),
             window: RefCell::default(),
+            note: RefCell::default(),
+            note_waits: Cell::new(false),
+            missed: RefCell::default(),
         })
     }
 
@@ -452,6 +461,7 @@ impl App {
                 if first {
                     self.first_state();
                 }
+                self.note_soon();
             }
             Msg::Speaker(e) => {
                 let mut ui = self.ui.borrow_mut();
@@ -488,6 +498,8 @@ impl App {
             // Right after install: show where yap lives, once.
             // Give the status item a moment to take its place in the menu bar first.
             after(0.8, |app| app.show(Show::Welcome));
+            // Setting up comes first; news about a yap they never used can go.
+            self.noted();
         }
         // Load the menu now, so the first click opens it at once.
         self.menu_panel();
@@ -628,7 +640,9 @@ impl App {
             p.close();
         } else if !p.just_closed() {
             // Back to the top level each time it opens.
-            let js = NSString::from_str("window.yapShown && yapShown()");
+            self.dismiss_note();
+            let missed = json!(self.missed.take());
+            let js = NSString::from_str(&format!("window.yapShown && yapShown({missed})"));
             unsafe { web.evaluateJavaScript_completionHandler(&js, None) };
             p.show(&button, || on_main(|app| app.close_menu()));
             // The button drops its highlight as the click ends, and again as the
@@ -657,7 +671,9 @@ impl App {
 
     /// A message from the menu page.
     fn page_said(self: &Rc<Self>, message: &Value) {
-        if let Some(h) = message["size"].as_f64() {
+        if let Some(what) = message["note"].as_str() {
+            self.note_said(what, message);
+        } else if let Some(h) = message["size"].as_f64() {
             if let Some((p, _)) = self.menu.borrow().as_ref() {
                 p.set_height(h.clamp(80.0, 640.0));
             }
@@ -718,6 +734,7 @@ impl App {
             let delegate = ProtocolObject::from_ref(&*self.target);
             *self.welcome.borrow_mut() = Some(Panel::new(&web, size, delegate, self.mtm));
         }
+        self.dismiss_note();
         if let Some(p) = self.welcome.borrow().as_ref() {
             p.show(&button, || {
                 on_main(|app| {
@@ -741,6 +758,134 @@ impl App {
                 _ => {}
             }
         });
+    }
+
+    // ---- The note after an update --------------------------------------------------------
+
+    /// An update has something to say: show it at a good moment, once per version.
+    fn note_soon(&self) {
+        if !self.ui.borrow().state()["note"].is_null() && !self.note_waits.replace(true) {
+            after(3.0, |app| app.try_note());
+        }
+    }
+
+    fn try_note(self: &Rc<Self>) {
+        let pending = !self.ui.borrow().state()["note"].is_null();
+        if !pending || self.note.borrow().is_some() {
+            self.note_waits.set(false);
+            return;
+        }
+        let welcome = self.welcome.borrow().as_ref().is_some_and(Panel::is_shown);
+        let busy = self.ui.borrow().speaking || self.menu_shown() || welcome;
+        let good = self
+            .item
+            .button(self.mtm)
+            .is_some_and(|icon| presence::good_moment(&icon, self.mtm));
+        if busy || !good {
+            after(5.0, |app| app.try_note());
+            return;
+        }
+        let web = self.web_view(note::SIZE, "/note", false);
+        let clicked = |at: NSPoint| {
+            with_app(|app| app.tell_note(&format!("yapNote.click({}, {})", at.x, at.y)));
+        };
+        // The page says when it is ready.
+        *self.note.borrow_mut() = Some(Note::new(web, clicked, self.mtm));
+    }
+
+    /// Don't show this version's note again.
+    fn noted(&self) {
+        let version = self.ui.borrow().state()["version"].clone();
+        self.client
+            .post("/api/settings", json!({ "noted": version }));
+    }
+
+    fn tell_note(&self, script: &str) {
+        if let Some(n) = self.note.borrow().as_ref() {
+            note::run(&n.web, script);
+        }
+    }
+
+    /// The menu opens where the note is.
+    fn dismiss_note(&self) {
+        self.tell_note("yapNote.leave()");
+    }
+
+    /// A message from the note's page.
+    fn note_said(self: &Rc<Self>, what: &str, message: &Value) {
+        match what {
+            "ready" => {
+                let words = self.ui.borrow().state()["note"].clone();
+                let button = self.item.button(self.mtm);
+                if let (Some(n), Some(button), false) =
+                    (self.note.borrow().as_ref(), button, words.is_null())
+                {
+                    n.show(&button, self.mtm);
+                    note::run(&n.web, &format!("yapNote.show({words})"));
+                    let watch = RcBlock::new(|_t: NonNull<NSTimer>| with_app(|a| a.watch_note()));
+                    *n.timer.borrow_mut() = Some(unsafe {
+                        NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                            1.0 / 30.0,
+                            true,
+                            &watch,
+                        )
+                    });
+                }
+                self.noted();
+            }
+            "shape" => {
+                if let Some(n) = self.note.borrow().as_ref() {
+                    n.shape(message);
+                }
+            }
+            "icon" => self.nudge_icon(if message["does"] == "drop" {
+                icon::letting_go()
+            } else {
+                icon::taking_back()
+            }),
+            "gone" => {
+                if message["seen"] != true {
+                    *self.missed.borrow_mut() =
+                        self.ui.borrow().state()["version"].as_str().map(Into::into);
+                }
+                // Not while its page is still calling.
+                on_main(|app| {
+                    app.note.take();
+                    app.note_waits.set(false);
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn watch_note(&self) {
+        let moved = self.note.borrow().as_ref().and_then(Note::pointer);
+        if let Some(over) = moved {
+            self.tell_note(&format!("yapNote.over({over})"));
+        }
+    }
+
+    /// Play a short run of icon frames, if the icon is at rest.
+    fn nudge_icon(&self, frames: Vec<icon::Svg>) {
+        let at_rest = {
+            let ui = self.ui.borrow();
+            !ui.speaking && ui.sound() && !ui.trouble()
+        };
+        if !at_rest {
+            return;
+        }
+        for (i, frame) in frames.into_iter().enumerate() {
+            let frame = image(frame);
+            after(icon::GIVE_SECS * i as f64, move |app| {
+                if app.timer.borrow().is_none()
+                    && let Some(button) = app.item.button(app.mtm)
+                {
+                    button.setImage(Some(&frame));
+                }
+            });
+        }
+        // Whatever happened meanwhile, end on the right icon.
+        after(0.4, |app| app.update_icon());
     }
 
     // ---- The settings window -------------------------------------------------------------

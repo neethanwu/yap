@@ -99,6 +99,7 @@ pub struct Patch {
     pub welcomed: Option<bool>,
     pub all_set_shown: Option<bool>,
     pub login_item_added: Option<bool>,
+    pub noted: Option<String>,
     pub lower_others: Option<bool>,
     /// The service `model` and `voice` belong to; the one in use if left out.
     pub service: Option<ProviderId>,
@@ -132,6 +133,8 @@ pub struct Settings {
     pub all_set_shown: bool,
     /// yap added itself to Login Items once. If the user removes it, it stays removed.
     pub login_item_added: bool,
+    /// The version whose update note was shown last. Empty before 0.3.8.
+    pub noted: String,
     /// Lower other apps' sound while yap speaks. Off until the user turns it on, since
     /// macOS asks for permission the first time.
     pub lower_others: bool,
@@ -150,6 +153,7 @@ impl Default for Settings {
             welcomed: false,
             all_set_shown: false,
             login_item_added: false,
+            noted: String::new(),
             lower_others: false,
             // Sarah, one of ElevenLabs' default voices, available on every account.
             elevenlabs: VoiceChoice::new("eleven_v4_turbo", "EXAVITQu4vr4xnSDxMaL"),
@@ -174,6 +178,12 @@ impl Settings {
             ProviderId::Fish => &mut self.fish,
             ProviderId::Openrouter => &mut self.openrouter,
         }
+    }
+
+    /// yap has only just been installed: it hasn't shown itself or added itself to Login
+    /// Items yet.
+    pub fn is_new(&self) -> bool {
+        !self.welcomed && !self.login_item_added && self.noted.is_empty()
     }
 
     /// Apply a patch. Speeds outside 0.5–2 are brought in range; an empty model or voice
@@ -203,6 +213,13 @@ impl Settings {
         }
         if let Some(v) = patch.login_item_added {
             self.login_item_added = v;
+        }
+        if let Some(v) = patch.noted {
+            self.noted = v;
+        }
+        if before.is_new() && !self.is_new() {
+            // The first start: everything is new, so nothing is news.
+            self.noted = crate::VERSION.into();
         }
         if let Some(v) = patch.lower_others {
             self.lower_others = v;
@@ -357,6 +374,22 @@ mod tests {
             .is_err()
         );
         assert!(serde_json::from_str::<Patch>(r#"{"volume":3}"#).is_err());
+    }
+
+    #[test]
+    fn someone_new_has_no_news() {
+        let mut s = Settings::default();
+        assert!(s.is_new() && crate::notes::unseen(&s).is_none());
+        s.apply(serde_json::from_str(r#"{"login_item_added":true}"#).unwrap())
+            .unwrap();
+        assert_eq!(s.noted, crate::VERSION);
+        assert!(crate::notes::unseen(&s).is_none());
+
+        // Someone who has been here since before notes keeps theirs until it is shown.
+        let mut s: Settings = toml::from_str("login_item_added = true").unwrap();
+        s.apply(serde_json::from_str(r#"{"welcomed":true}"#).unwrap())
+            .unwrap();
+        assert_eq!(s.noted, "");
     }
 
     #[test]

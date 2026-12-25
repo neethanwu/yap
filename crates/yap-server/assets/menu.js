@@ -42,6 +42,7 @@ const ui = {
   failed: null,
   voices: [], models: [], listsFor: null,
   asked: 0,
+  updated: null, // a version whose note went by unseen
 };
 
 function tell(message) {
@@ -148,7 +149,8 @@ function main() {
   const said = updateText(s?.update, ui.asked);
   // While yap updates, that is the row: there is nothing left to check for.
   const busy = ["downloading", "ready", "installing"].includes(s?.update?.status);
-  const updates = said && !busy ? `<span class="aside">${esc(said)}</span>` : "";
+  const updates = said && !busy ? `<span class="aside">${esc(said)}</span>`
+    : ui.updated ? `<span class="aside news">Updated to ${esc(ui.updated)}</span>` : "";
   return `${allSet}${status()}
     <nav class="rows">
       ${row("service", "Speech service", name(provider()), "service")}
@@ -342,8 +344,10 @@ function step(by) {
   next.scrollIntoView({ block: "nearest" });
 }
 
-// The app calls this each time the panel opens.
-window.yapShown = () => {
+// The app calls this each time the panel opens, once with the version of an update note
+// the user missed.
+window.yapShown = (updated = null) => {
+  ui.updated = updated;
   ui.view = "main";
   ui.asked = 0;
   for (const v of root.querySelectorAll(".view.leaving")) v.remove();

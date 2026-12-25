@@ -9,7 +9,11 @@ mod client;
 #[cfg(target_os = "macos")]
 mod icon;
 #[cfg(target_os = "macos")]
+mod note;
+#[cfg(target_os = "macos")]
 mod panel;
+#[cfg(target_os = "macos")]
+mod presence;
 #[cfg(target_os = "macos")]
 mod ui;
 

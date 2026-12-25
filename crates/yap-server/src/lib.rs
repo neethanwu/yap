@@ -348,6 +348,8 @@ impl Inner {
             "all_set_shown": settings.all_set_shown,
             "login_item_added": settings.login_item_added,
             "lower_others": settings.lower_others,
+            // What an update changed, until the user has been told.
+            "note": yap_core::notes::unseen(&settings),
             "services": services,
             "agents": agents::list(&self.agent_env()),
             "settings_error": settings_error,
@@ -1242,6 +1244,9 @@ mod tests {
             "/assets/welcome.js",
             "/menu",
             "/assets/menu.js",
+            "/note",
+            "/assets/note.css",
+            "/assets/note.js",
             "/assets/app.css",
             "/assets/settings.js",
             "/assets/guide.js",
