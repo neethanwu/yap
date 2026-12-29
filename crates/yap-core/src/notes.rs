@@ -22,12 +22,20 @@ struct Note {
 }
 
 /// Newest first.
-const NOTES: &[Note] = &[Note {
-    version: "0.3.8",
-    line: "Only the agent you talk to speaks now.",
-    detail: "Agents it starts report to it instead.",
-    more: &["Quit yap and it stays closed until you open it."],
-}];
+const NOTES: &[Note] = &[
+    Note {
+        version: "0.3.9",
+        line: "Your Mac can sleep on its own again.",
+        detail: "yap was keeping it awake after speaking.",
+        more: &[],
+    },
+    Note {
+        version: "0.3.8",
+        line: "Only the agent you talk to speaks now.",
+        detail: "Agents it starts report to it instead.",
+        more: &["Quit yap and it stays closed until you open it."],
+    },
+];
 
 /// The most paragraphs an open bubble shows.
 const MOST: usize = 3;
