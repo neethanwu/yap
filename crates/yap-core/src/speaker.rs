@@ -1055,7 +1055,11 @@ async fn speak(
     inner.prepare_next();
 
     let first: Arc<OnceLock<u64>> = Arc::default();
-    let playback = deps.out.start()?;
+    // Opening the device can take a while; the requests above must not wait for it.
+    let out = deps.out.clone();
+    let playback = tokio::task::spawn_blocking(move || out.start())
+        .await
+        .map_err(|e| Error::Audio(e.to_string()))??;
 
     for request in prepared.requests.0.iter_mut() {
         let response = tokio::select! {
@@ -1207,6 +1211,15 @@ mod tests {
     }
 
     async fn rig(hold: Hold, key: Option<&str>) -> Rig {
+        let out = FakeOut {
+            hold,
+            samples: Arc::default(),
+        };
+        let samples = out.samples.clone();
+        rig_with(Arc::new(out), samples, key).await
+    }
+
+    async fn rig_with(out: Arc<dyn AudioOut>, samples: Arc<AtomicUsize>, key: Option<&str>) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let settings = dir.path().join("settings.toml");
         let keys = Arc::new(FileKeys::new(dir.path().join("keys.toml")));
@@ -1220,11 +1233,6 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0u8; 4800]))
             .mount(&server)
             .await;
-        let out = FakeOut {
-            hold,
-            samples: Arc::default(),
-        };
-        let samples = out.samples.clone();
         let services = Services::new(Endpoints {
             elevenlabs: server.uri(),
             ..Endpoints::default()
@@ -1233,7 +1241,7 @@ mod tests {
             settings_path: settings.clone(),
             keys,
             services: Arc::new(services),
-            out: Arc::new(out),
+            out,
         });
         Rig {
             speaker,
@@ -1289,6 +1297,30 @@ mod tests {
                 .unwrap()
                 .contains("output_format=pcm_24000")
         );
+    }
+
+    /// The whole way through the real speakers: a line that ends, then one the user stops.
+    #[tokio::test]
+    #[ignore = "opens the speakers, silently, for about half a minute"]
+    async fn the_mac_can_sleep_once_yap_is_quiet() {
+        use crate::audio::{Speakers, speaker_tests::keeps_awake};
+        let r = rig_with(Arc::new(Speakers::default()), Arc::default(), Some("k")).await;
+        for stop in [false, true] {
+            let id = queued_id(r.speaker.say(line("hi"), &Who::named("Codex")).unwrap());
+            if stop {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                r.speaker.stop();
+            }
+            let f = r.speaker.wait(id).await.unwrap();
+            let ended = Instant::now();
+            assert!(keeps_awake(), "closed too soon");
+            while keeps_awake() {
+                assert!(ended.elapsed() < Duration::from_secs(15), "never closed");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            eprintln!("{:?}: closed after {:?}", f.outcome, ended.elapsed());
+            assert!(ended.elapsed() > Duration::from_secs(9));
+        }
     }
 
     #[tokio::test]

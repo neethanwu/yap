@@ -8,6 +8,7 @@ use std::io::Read;
 use std::num::NonZero;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bytes::Bytes;
 use tokio::sync::mpsc;
@@ -234,12 +235,109 @@ impl Playback for Discard {
 
 // ---------- the speakers ----------
 
-/// The default output device, through rodio. The device is opened on first use and kept
-/// open on its own thread. When the user switches the output (headphones, a Bluetooth
-/// speaker), the next line opens the new one; a device that failed to open is tried again.
-#[derive(Default)]
+/// How long the output stays open after a line. Long enough that lines close together
+/// share it. It can't stay open for good: macOS won't sleep on its own while it is.
+const QUIET: Duration = Duration::from_secs(10);
+
+/// Something opened on first use, shared by its users, and closed once nobody has used
+/// it for a while.
+struct Shared<D> {
+    state: Arc<Mutex<Held<D>>>,
+    quiet: Duration,
+}
+
+struct Held<D> {
+    open: Option<D>,
+    users: usize,
+    /// Counts uses, so only the wait that began after the last one closes it.
+    uses: u64,
+}
+
+/// One use. What is open stays open at least until this drops.
+struct InUse<D: Send + 'static> {
+    state: Arc<Mutex<Held<D>>>,
+    quiet: Duration,
+}
+
+fn held<D>(state: &Mutex<Held<D>>) -> std::sync::MutexGuard<'_, Held<D>> {
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl<D: Send + 'static> Shared<D> {
+    fn new(quiet: Duration) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(Held {
+                open: None,
+                users: 0,
+                uses: 0,
+            })),
+            quiet,
+        }
+    }
+
+    /// Use what is open if it `fits`; otherwise close it and `open` another.
+    fn take<T>(
+        &self,
+        fits: impl Fn(&D) -> bool,
+        open: impl FnOnce() -> Result<D>,
+        get: impl FnOnce(&D) -> T,
+    ) -> Result<(T, InUse<D>)> {
+        let mut h = held(&self.state);
+        if !h.open.as_ref().is_some_and(fits) {
+            // Close the old one before opening the new one.
+            h.open = None;
+            h.open = Some(open()?);
+        }
+        let got = h.open.as_ref().map(get).expect("just opened");
+        h.users += 1;
+        h.uses += 1;
+        drop(h);
+        Ok((
+            got,
+            InUse {
+                state: self.state.clone(),
+                quiet: self.quiet,
+            },
+        ))
+    }
+}
+
+impl<D: Send + 'static> Drop for InUse<D> {
+    fn drop(&mut self) {
+        let mut h = held(&self.state);
+        h.users -= 1;
+        if h.users > 0 {
+            return;
+        }
+        let uses = h.uses;
+        let (state, quiet) = (self.state.clone(), self.quiet);
+        let waiting = std::thread::Builder::new()
+            .name("yap-quiet".into())
+            .spawn(move || {
+                std::thread::sleep(quiet);
+                let mut h = held(&state);
+                if h.users == 0 && h.uses == uses {
+                    h.open = None;
+                }
+            });
+        if waiting.is_err() {
+            h.open = None;
+        }
+    }
+}
+
+/// The default output device, through rodio. The device is opened for a line, on its own
+/// thread, and closed after [`QUIET`]. When the user switches the output (headphones, a
+/// Bluetooth speaker), the next line opens the new one; a device that failed to open is
+/// tried again.
 pub struct Speakers {
-    open: Mutex<Option<Open>>,
+    device: Shared<Open>,
+}
+
+impl Default for Speakers {
+    fn default() -> Self {
+        Self::closing_after(QUIET)
+    }
 }
 
 struct Open {
@@ -318,31 +416,30 @@ fn open(device: rodio::cpal::Device) -> std::result::Result<Open, String> {
 }
 
 impl Speakers {
-    fn mixer(&self) -> Result<rodio::mixer::Mixer> {
-        let device = default_device().ok_or_else(|| Error::Audio("no output device".into()))?;
-        let name = device_name(&device);
-        let mut open_now = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(o) = open_now.as_ref()
-            && o.device == name
-        {
-            return Ok(o.mixer.clone());
+    fn closing_after(quiet: Duration) -> Self {
+        Self {
+            device: Shared::new(quiet),
         }
-        // Close the old device before opening the new one.
-        *open_now = None;
-        let o = open(device).map_err(Error::Audio)?;
-        tracing::info!(device = %o.device, "audio output opened");
-        let mixer = o.mixer.clone();
-        *open_now = Some(o);
-        Ok(mixer)
     }
 }
 
 impl AudioOut for Speakers {
     fn start(&self) -> Result<Arc<dyn Playback>> {
-        let player = rodio::Player::connect_new(&self.mixer()?);
+        let device = default_device().ok_or_else(|| Error::Audio("no output device".into()))?;
+        let name = device_name(&device);
+        let (mixer, in_use) = self.device.take(
+            |o| o.device == name,
+            || {
+                let o = open(device).map_err(Error::Audio)?;
+                tracing::info!(device = %o.device, "audio output opened");
+                Ok(o)
+            },
+            |o| o.mixer.clone(),
+        )?;
         Ok(Arc::new(RodioPlayback {
-            player: Arc::new(player),
+            player: Arc::new(rodio::Player::connect_new(&mixer)),
             stopped: AtomicBool::new(false),
+            _in_use: in_use,
         }))
     }
 }
@@ -350,10 +447,11 @@ impl AudioOut for Speakers {
 struct RodioPlayback {
     player: Arc<rodio::Player>,
     stopped: AtomicBool,
+    _in_use: InUse<Open>,
 }
 
 /// How long a stopped line takes to fade out. A hard cut clicks and sounds broken.
-pub const FADE_OUT: std::time::Duration = std::time::Duration::from_millis(80);
+pub const FADE_OUT: Duration = Duration::from_millis(80);
 
 impl Playback for RodioPlayback {
     fn append(&self, channels: u16, sample_rate: u32, samples: Vec<f32>) {
@@ -504,11 +602,118 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod shared_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
+
+    const QUIET: Duration = Duration::from_millis(200);
+
+    /// Counts what was opened and closed.
+    #[derive(Default, Clone)]
+    struct Count {
+        opened: Arc<AtomicUsize>,
+        closed: Arc<AtomicUsize>,
+    }
+
+    struct Device(&'static str, Count);
+
+    impl Drop for Device {
+        fn drop(&mut self) {
+            self.1.closed.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl Count {
+        fn take(&self, s: &Shared<Device>, name: &'static str) -> InUse<Device> {
+            s.take(
+                |d| d.0 == name,
+                || {
+                    self.opened.fetch_add(1, Ordering::SeqCst);
+                    Ok(Device(name, self.clone()))
+                },
+                |_| (),
+            )
+            .unwrap()
+            .1
+        }
+
+        fn now(&self) -> (usize, usize) {
+            (
+                self.opened.load(Ordering::SeqCst),
+                self.closed.load(Ordering::SeqCst),
+            )
+        }
+
+        fn closes(&self, n: usize) {
+            let t = Instant::now();
+            while self.now().1 < n {
+                assert!(t.elapsed() < Duration::from_secs(5), "never closed");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[test]
+    fn closes_after_quiet_and_opens_again() {
+        let (s, c) = (Shared::new(QUIET), Count::default());
+        let line = c.take(&s, "a");
+        // However long the line, it stays open.
+        std::thread::sleep(QUIET * 2);
+        assert_eq!(c.now(), (1, 0));
+        let ended = Instant::now();
+        drop(line);
+        c.closes(1);
+        assert!(ended.elapsed() >= QUIET);
+        let _line = c.take(&s, "a");
+        assert_eq!(c.now(), (2, 1));
+    }
+
+    #[test]
+    fn an_earlier_wait_never_closes_a_later_line() {
+        let (s, c) = (Shared::new(QUIET), Count::default());
+        drop(c.take(&s, "a"));
+        let line = c.take(&s, "a");
+        std::thread::sleep(QUIET * 2);
+        assert_eq!(c.now(), (1, 0));
+        drop(line);
+        c.closes(1);
+        assert_eq!(c.now(), (1, 1));
+    }
+
+    #[test]
+    fn stays_open_until_the_last_user_is_done() {
+        let (s, c) = (Shared::new(QUIET), Count::default());
+        let (one, two) = (c.take(&s, "a"), c.take(&s, "a"));
+        drop(one);
+        std::thread::sleep(QUIET * 2);
+        assert_eq!(c.now(), (1, 0));
+        drop(two);
+        c.closes(1);
+    }
+
+    #[test]
+    fn a_new_device_takes_over_and_a_failed_one_is_tried_again() {
+        let (s, c) = (Shared::new(QUIET), Count::default());
+        drop(c.take(&s, "a"));
+        let line = c.take(&s, "b");
+        assert_eq!(c.now(), (2, 1));
+        drop(line);
+        c.closes(2);
+
+        let failed = s.take(|_| true, || Err(Error::Audio("busy".into())), |_| ());
+        assert!(failed.is_err());
+        let _line = c.take(&s, "a");
+        assert_eq!(c.now(), (3, 2));
+    }
+}
+
 /// Plays through the real speakers, so it's opt-in: `cargo test -p yap-core -- --ignored`.
 #[cfg(test)]
-mod speaker_tests {
+pub(crate) mod speaker_tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     fn tone(ms: u32) -> Vec<f32> {
         let rate = 24000;
@@ -540,5 +745,43 @@ mod speaker_tests {
         pb.stop();
         assert_eq!(pb.pending(), 0);
         eprintln!("150 ms tone played in {played:?}");
+    }
+
+    /// Whether this process is keeping the Mac awake with an open output.
+    pub(crate) fn keeps_awake() -> bool {
+        let out = std::process::Command::new("pmset")
+            .args(["-g", "assertions"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .contains(&format!("Created for PID: {}.", std::process::id()))
+    }
+
+    fn until(what: &str, f: impl Fn() -> bool) {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    #[ignore = "opens the speakers, silently"]
+    fn lets_the_mac_sleep_after_a_line() {
+        let out = Speakers::closing_after(Duration::from_secs(1));
+        for round in 0..3 {
+            let t = Instant::now();
+            let pb = out.start().expect("an output device");
+            let opened = t.elapsed();
+            pb.append(1, 24000, vec![0.0; 24000]);
+            until("never kept awake", keeps_awake);
+            until("never finished", || pb.pending() == 0);
+            eprintln!(
+                "round {round}: opened in {opened:?}, 1 s in {:?}",
+                t.elapsed()
+            );
+            drop(pb);
+            until("still keeps the Mac awake", || !keeps_awake());
+        }
     }
 }
